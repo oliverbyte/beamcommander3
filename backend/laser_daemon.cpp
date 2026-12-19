@@ -585,6 +585,26 @@ static void for_target_looks(const std::optional<std::vector<int>>& requested, c
 }
 static void for_all_looks(const std::function<void(LookSlot&)>& fn) { for_target_looks(std::nullopt, fn); }
 
+// Every look counts its own movement phase, so lasers drift apart as soon as
+// anything changes the speed (or recalls a cue) for some of them only -
+// move_phase_degrees is just an offset on top of those counters. Touching
+// "phase per laser" therefore first puts the targets' counters back on the
+// first target's, so 0 really means "all lasers in step" and any other value
+// is the offset between neighbours (render_look_for_laser()).
+static void align_move_phases(const std::optional<std::vector<int>>& requested) {
+    const std::vector<int> order = laser_order();
+    std::lock_guard<std::mutex> lk(G_mtx);
+    const std::vector<int> ids = look_targets(requested, order);
+    if (ids.size() < 2) return;
+    const LookSlot& first = G_looks.at(ids.front());
+    const double ref = first.anim_pending ? first.pending_move_phase : first.move_phase;
+    for (std::size_t i = 1; i < ids.size(); ++i) {
+        LookSlot& sl = G_looks.at(ids[i]);
+        sl.move_phase = ref;
+        sl.pending_move_phase = ref; // a pending cue-recall phase would otherwise overwrite it next tick
+    }
+}
+
 // Whether a momentary white flash (REST /flash, MIDI note/CC "flash") is
 // currently held. Declared up here (ahead of its do_flash_press/release
 // definitions further down) so make_frame() can suppress the rainbow
@@ -2717,7 +2737,7 @@ static void midi_apply_cc_action(const std::string& action, float out) {
     if (action=="rainbow_phase_degrees") { for_all_looks([&](LookSlot& sl) { sl.look.rainbow_phase_degrees=std::clamp(out,0.0f,360.0f); }); return; }
     if (action=="move_size")      { for_all_looks([&](LookSlot& sl) { sl.look.move_size=std::clamp(out,0.0f,6.0f); }); return; }
     if (action=="move_speed")     { for_all_looks([&](LookSlot& sl) { sl.look.move_speed=std::max(0.0f,out); }); return; }
-    if (action=="move_phase_degrees") { for_all_looks([&](LookSlot& sl) { sl.look.move_phase_degrees=std::clamp(out,0.0f,360.0f); }); return; }
+    if (action=="move_phase_degrees") { for_all_looks([&](LookSlot& sl) { sl.look.move_phase_degrees=std::clamp(out,0.0f,360.0f); }); align_move_phases(std::nullopt); return; }
     if (action=="rate_kpps")      { std::lock_guard<std::mutex> lk(G_mtx); G.rate_kpps=std::clamp(out,0.0f,G.max_rate_kpps); return; }
 }
 
@@ -3692,6 +3712,7 @@ int main(int argc, char* argv[]) {
             APPLY_F("text_spacing",text_spacing) APPLY_CLAMP("text_spacing",text_spacing,-0.3,2)
             APPLY_B("text_bold",text_bold) APPLY_B("text_italic",text_italic) APPLY_B("text_underline",text_underline)
         });
+        if (json_has(req.body,"move_phase_degrees")) align_move_phases(targets);
         res.set_content(state_to_json(),"application/json");
     });
 

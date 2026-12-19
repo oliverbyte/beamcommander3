@@ -581,6 +581,12 @@ still show the target immediately.
 - Exponential glide (`glide_toward`), frame-rate independent and the same
   duration for any jump size; snaps exactly onto the target at the end
   (the renderer checks `rainbow_amount > 0` / `dot_amount < 1`).
+- Movement phase: every `LookSlot` integrates its own `move_phase`, so
+  lasers drift apart when a speed change or cue recall only hits some of
+  them (`move_phase_degrees` is merely an offset on top, see
+  `render_look_for_laser()`). Setting `move_phase_degrees` (REST, MIDI)
+  therefore calls `align_move_phases()` first: the targets' counters jump to
+  the first target's, so 0 = in unison.
 - `radius`, `shape_scale`, `move_size`, `rainbow_amount`, per-laser
   `move_phase_degrees`/`rainbow_phase_degrees`/`flicker_phase_degrees`:
   tau 0.15 s (~0.45 s to 95 %).
