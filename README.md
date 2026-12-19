@@ -786,3 +786,7 @@ LaserCube Network, AVB/Audio.
 ## Development
 
 See [DEVELOPER.md](DEVELOPER.md) for build instructions and internals.
+
+## License
+
+Licensed under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0).
