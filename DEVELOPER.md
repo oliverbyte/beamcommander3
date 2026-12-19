@@ -17,6 +17,7 @@ backend/
   hershey_font_data.h  Generated: those fonts embedded byte for byte
   ilda_test_pattern_data.h  Generated: those files embedded byte for byte
   json_lite.h        Tiny JSON field readers shared by the daemon and the tests
+  artnet.h           Art-Net/DMX input: ArtDmx parser, laser channel profile, change tracker
   tests/             Backend unit tests, run before every push (.githooks/pre-push)
   httplib.h          Vendored header-only HTTP/WebSocket server (yhirose/cpp-httplib)
   build.sh           Compiles laser_daemon (and legacy circle_daemon)
@@ -717,7 +718,7 @@ via `GET/POST /api/lasers`, `POST /api/lasers/<id>`, `DELETE
 /api/lasers/<id>` — added/renamed/re-IP'd/removed/armed/calibrated from the
 **Lasers** panel (`LasersPanel.vue`) and **Zoning** panel (`ZoningPanel.vue`)
 in the UI. Each entry is `{id, name, ip, armed, zone_x, zone_y,
-zone_scale_x, zone_scale_y}`; `armed` is the master enable for that
+zone_scale_x, zone_scale_y, ..., dmx_enabled, dmx_universe, dmx_address}`; `armed` is the master enable for that
 specific laser - `false` means configured but idle (no network connection
 ever attempted), `true` means `laser_thread()` connects and streams to it,
 transformed by *that laser's own* zone calibration.
@@ -843,6 +844,27 @@ point as its own isolated ray) looked correctly dotted. Instead:
   shape against the screen edge - e.g. a large circle degenerating into a
   rectangle).
 
+### Art-Net / DMX input
+
+`artnet.h` (header-only, no sockets, unit-tested) holds the ArtDmx parser
+(`parse_artdmx`), the 16-channel laser profile (`Channel`, value helpers
+`unit`/`bipolar`/`choice`/`curve`) and `ChangeTracker`. `artnet_thread()` in
+laser_daemon.cpp owns the UDP socket: it binds 6454 (`SO_REUSEADDR`/`REUSEPORT`
+so other Art-Net software can coexist) only while some `LaserConfig` has
+`dmx_enabled`, re-reads the laser list every 300 ms (receive timeout) and
+retries a failed bind every 5 s. Per laser it keeps a `ChangeTracker`; only
+*changed* channels go to `apply_dmx_fixture()` ("last change wins" - a console
+re-sending the same values never fights the UI/MIDI/cues; the first packet
+after enabling applies everything, the tracker is dropped when DMX is turned
+off). Lasers sharing universe + address are simply several fixtures reading the
+same slots. Channels write the laser's own `LookSlot::look` through
+`for_target_looks()`; the cue channel calls `do_cue_recall()` for that laser
+last. The dimmer is `LookSlot::dmx_dimmer` - runtime only (not in cues), a
+multiplier applied in `look_render_input()` on top of the master brightness, so
+cue layers get it too; `POST /api/lasers/<id>` resets it when DMX is turned
+off. `GET /api/artnet` serves status plus the channel list the Lasers panel
+shows (`LasersPanel.vue`), so the layout is defined once, in `artnet.h`.
+
 ### MIDI subsystem (optional, macOS/CoreMIDI)
 
 `midi_thread()` runs a `CFRunLoopRun()` forever on its own thread (required
@@ -934,6 +956,8 @@ framework, header-only - needs only libera's include dir):
   20,000 random frames/mask sets that no lit segment lands inside a mask.
 - `test_param_smoothing.cpp` - soft parameter transitions
   (`param_smoothing.h`).
+- `test_artnet.cpp` - ArtDmx parsing, the DMX channel mapping and the
+  change tracker (`artnet.h`).
 - `test_show_fx.cpp` - flicker rate + on time, the per-point flicker
   timeline and composing several looks into one frame (`show_fx.h`).
 

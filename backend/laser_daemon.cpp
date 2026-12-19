@@ -15,6 +15,7 @@
 #include "show_fx.h"         // flicker rate + on time (unit-tested, see backend/tests/)
 #include "test_patterns.h"   // official ILDA test patterns + ILDA file reader (unit-tested, see backend/tests/)
 #include "laser_text.h"      // text in single-stroke Hershey fonts (unit-tested, see backend/tests/)
+#include "artnet.h"          // Art-Net/DMX input: packet parser, laser channel profile (unit-tested, see backend/tests/)
 
 #include <atomic>
 #include <algorithm>
@@ -47,6 +48,13 @@
 #include <windows.h>
 #else
 #include <unistd.h>
+#endif
+// UDP socket for the Art-Net listener (artnet_thread()).
+#ifndef _WIN32
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/time.h>
 #endif
 
 using namespace std::chrono_literals;
@@ -440,6 +448,12 @@ struct LaserConfig {
     // output on a virtual wall behind it, readable for the viewer. The
     // hardware output is the same either way.
     bool        canvas = false;
+    // Optional DMX control over Art-Net (artnet.h): this laser is a 16-channel
+    // fixture starting at `dmx_address` (1-512) in `dmx_universe`. Several
+    // lasers may share an address to be driven together.
+    bool        dmx_enabled = false;
+    int         dmx_universe = 0;
+    int         dmx_address = 1;
     std::vector<LaserMask> masks; // safety masks in this laser's output space (see LaserMask)
 };
 static std::vector<LaserConfig> G_lasers;
@@ -497,6 +511,7 @@ struct LookSlot {
     double rainbow_phase = 0.0;    // cycles, *unwrapped* (0 = rainbow just switched on) - see animate_look()
     double ilda_time = 0.0;        // seconds since the look started (ILDA animation)
     double sparkle_phase = 0.0;    // integrated sparkle_speed - a speed change only changes the rate (see apply_sparkle())
+    float  dmx_dimmer = 1.0f;      // this laser's DMX dimmer channel (artnet.h), on top of the master brightness; not part of a look/cue
     // Exponential position smoothing (ported from the original
     // BeamCommander's ofApp.cpp `smoothOne`, see smooth_toward()): pos_x/
     // pos_y are a *target*, the rendered value slews toward it - hides
@@ -1394,6 +1409,7 @@ static LookRender look_render_input(const LookSlot& sl, const LaserState& global
     r.s = with_global_settings(sl.look, globals, /*keepIntensity=*/true);
     sl.smooth.apply(r.s); // render the glided values, not the raw targets
     if (g_flash_active) { r.s.r = r.s.g = r.s.b = 1.0f; r.s.intensity = 1.0f; }
+    r.s.intensity *= sl.dmx_dimmer; // layers take the look's intensity, so the dimmer reaches them too
     r.pose.rotation = sl.rotation_phase;
     r.pose.pos_x = sl.pos_x_smooth; r.pose.pos_y = sl.pos_y_smooth;
     r.pose.wave_frequency = sl.wave_frequency_smooth; r.pose.wave_amplitude = sl.wave_amplitude_smooth;
@@ -1902,6 +1918,9 @@ static std::string laser_config_to_json(const LaserConfig& l) {
        << ",\"mirror_x\":" << (l.mirror_x ? "true" : "false")
        << ",\"mirror_y\":" << (l.mirror_y ? "true" : "false")
        << ",\"canvas\":" << (l.canvas ? "true" : "false")
+       << ",\"dmx_enabled\":" << (l.dmx_enabled ? "true" : "false")
+       << ",\"dmx_universe\":" << l.dmx_universe
+       << ",\"dmx_address\":" << l.dmx_address
          << ",\"preview_x\":" << l.preview_x
          << ",\"preview_y\":" << l.preview_y
        << ",\"masks\":" << masks_to_json(l.masks, true)
@@ -1923,6 +1942,8 @@ static void save_lasers_to_disk() {
            << ",\"mirror_x\":" << (l.mirror_x ? "true" : "false")
            << ",\"mirror_y\":" << (l.mirror_y ? "true" : "false")
            << ",\"canvas\":" << (l.canvas ? "true" : "false")
+           << ",\"dmx_enabled\":" << (l.dmx_enabled ? "true" : "false")
+           << ",\"dmx_universe\":" << l.dmx_universe << ",\"dmx_address\":" << l.dmx_address
            << ",\"preview_x\":" << l.preview_x << ",\"preview_y\":" << l.preview_y
            << ",\"masks\":" << masks_to_json(l.masks, false)
            << "}";
@@ -1970,6 +1991,9 @@ static void load_lasers_from_disk() {
             l.mirror_x      = json_bool(obj, "mirror_x", false);
             l.mirror_y      = json_bool(obj, "mirror_y", false);
             l.canvas        = json_bool(obj, "canvas", false);
+            l.dmx_enabled   = json_bool(obj, "dmx_enabled", false);
+            l.dmx_universe  = std::clamp(json_int(obj, "dmx_universe", 0), 0, 32767);
+            l.dmx_address   = std::clamp(json_int(obj, "dmx_address", 1), 1, 512);
             const bool hasPreviewPosition = json_has(obj, "preview_x")
                 && json_has(obj, "preview_y");
             l.preview_x     = json_float(obj, "preview_x", -1.0f);
@@ -3586,6 +3610,139 @@ static LaserTargets request_lasers(const httplib::Request& req, bool fromBody = 
     return std::nullopt;
 }
 
+// ── Art-Net / DMX input ──────────────────────────────────────────────────────
+// Any laser can optionally be a DMX fixture (LaserConfig::dmx_*; profile and
+// packet format in artnet.h): artnet_thread() listens on UDP 6454 while at
+// least one laser has DMX enabled. Last change wins: only a channel whose
+// value *changed* since the previous packet is applied, so a console that
+// keeps sending the same values doesn't lock out the UI, MIDI or cues.
+static std::atomic<bool>               G_artnet_listening{false};
+static std::atomic<unsigned long long> G_artnet_packets{0};   // ArtDmx packets received
+static std::atomic<long long>          G_artnet_last_ms{0};   // steady-clock ms of the last one, 0 = never
+static long long steady_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() + 1;
+}
+
+// Applies the changed channels (bit mask, see artnet::ChangeTracker) of one
+// laser's fixture; `d` points at the fixture's first slot.
+static void apply_dmx_fixture(int laserId, std::uint32_t changed, const std::uint8_t* d) {
+    using namespace artnet;
+    auto has = [&](int c) { return (changed >> c & 1u) != 0; };
+    const LaserTargets target{std::vector<int>{laserId}};
+    for_target_looks(target, [&](LookSlot& sl) {
+        LaserState& L = sl.look;
+        if (has(kDimmer))        sl.dmx_dimmer = unit(d[kDimmer]);
+        if (has(kShape))         L.shape = shape_name(d[kShape]);
+        if (has(kRed))           L.r = unit(d[kRed]);
+        if (has(kGreen))         L.g = unit(d[kGreen]);
+        if (has(kBlue))          L.b = unit(d[kBlue]);
+        if (has(kSize))          L.radius = unit(d[kSize]);
+        if (has(kPosX))          L.pos_x = bipolar(d[kPosX]);
+        if (has(kPosY))          L.pos_y = bipolar(d[kPosY]);
+        if (has(kRotation))      L.rotation_speed = bipolar(d[kRotation]);
+        if (has(kMoveMode))      L.move_mode = move_name(d[kMoveMode]);
+        if (has(kMoveSpeed))     L.move_speed = curve(d[kMoveSpeed], 6.0f);
+        if (has(kMoveSize))      L.move_size = curve(d[kMoveSize], 6.0f);
+        if (has(kRainbowAmount)) L.rainbow_amount = unit(d[kRainbowAmount]);
+        if (has(kRainbowSpeed))  L.rainbow_speed = unit(d[kRainbowSpeed]) * 4.0f;
+        if (has(kDots))          L.dot_amount = unit(d[kDots]);
+    });
+    // Last, so a cue recalled in the same packet is not overwritten by older channel values.
+    if (has(kCue) && d[kCue] >= 1 && d[kCue] <= MAX_CUES) do_cue_recall(d[kCue], target);
+}
+
+static void artnet_thread() {
+#ifdef _WIN32
+    WSADATA wsa; WSAStartup(MAKEWORD(2, 2), &wsa);
+    using Sock = SOCKET; const Sock kNone = INVALID_SOCKET;
+#else
+    using Sock = int; const int kNone = -1;
+#endif
+    auto closeSock = [&](Sock& so) {
+        if (so == kNone) return;
+#ifdef _WIN32
+        closesocket(so);
+#else
+        close(so);
+#endif
+        so = kNone;
+    };
+    struct Active { int id, universe, address; };
+    struct Fixture { int universe = -1, address = -1; artnet::ChangeTracker tracker; };
+    std::map<int, Fixture> fixtures;
+    Sock sock = kNone;
+    long long nextBindTry = 0;
+    while (G_running) {
+        std::vector<Active> active;
+        { std::lock_guard<std::mutex> lk(G_lasers_mtx);
+          for (const auto& l : G_lasers) if (l.dmx_enabled) active.push_back({l.id, l.dmx_universe, l.dmx_address}); }
+        for (auto it = fixtures.begin(); it != fixtures.end(); ) { // disabled: re-enabling applies everything again
+            const int id = it->first;
+            it = std::any_of(active.begin(), active.end(), [&](const Active& a) { return a.id == id; }) ? std::next(it) : fixtures.erase(it);
+        }
+        if (active.empty()) {
+            closeSock(sock); G_artnet_listening = false;
+            std::this_thread::sleep_for(300ms);
+            continue;
+        }
+        if (sock == kNone) {
+            if (steady_ms() < nextBindTry) { std::this_thread::sleep_for(100ms); continue; }
+            nextBindTry = steady_ms() + 5000;
+            sock = ::socket(AF_INET, SOCK_DGRAM, 0);
+            bool ok = sock != kNone;
+            if (ok) {
+                int one = 1;
+                setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, (const char*)&one, sizeof one);
+#ifdef SO_REUSEPORT
+                setsockopt(sock, SOL_SOCKET, SO_REUSEPORT, (const char*)&one, sizeof one); // share 6454 with other Art-Net software
+#endif
+#ifdef _WIN32
+                DWORD tmo = 300; setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tmo, sizeof tmo);
+#else
+                timeval tmo{0, 300000}; setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, (const char*)&tmo, sizeof tmo);
+#endif
+                sockaddr_in addr{}; addr.sin_family = AF_INET; addr.sin_addr.s_addr = htonl(INADDR_ANY); addr.sin_port = htons(artnet::kPort);
+                ok = ::bind(sock, (const sockaddr*)&addr, sizeof addr) == 0;
+            }
+            if (!ok) {
+                std::cerr << "[artnet] cannot listen on UDP " << artnet::kPort << " - retrying in 5 s\n" << std::flush;
+                closeSock(sock); G_artnet_listening = false;
+                continue;
+            }
+            std::cout << "[artnet] listening on UDP " << artnet::kPort << "\n" << std::flush;
+            G_artnet_listening = true;
+        }
+        std::uint8_t buf[1024];
+        const auto n = recvfrom(sock, (char*)buf, sizeof buf, 0, nullptr, nullptr);
+        if (n <= 0) continue; // timeout - re-read the configuration
+        int universe = 0, length = 0; const std::uint8_t* data = nullptr;
+        if (!artnet::parse_artdmx(buf, (std::size_t)n, universe, data, length)) continue;
+        G_artnet_packets++; G_artnet_last_ms = steady_ms();
+        for (const Active& a : active) {
+            if (a.universe != universe) continue;
+            Fixture& f = fixtures[a.id];
+            if (f.universe != a.universe || f.address != a.address) { f.universe = a.universe; f.address = a.address; f.tracker.reset(); }
+            const std::uint32_t changed = f.tracker.update(data, length, a.address);
+            if (changed) apply_dmx_fixture(a.id, changed, data + (a.address - 1));
+        }
+    }
+    closeSock(sock);
+    G_artnet_listening = false;
+}
+
+static std::string artnet_status_json() {
+    const long long last = G_artnet_last_ms.load();
+    std::ostringstream ss;
+    ss << "{\"port\":" << artnet::kPort << ",\"listening\":" << (G_artnet_listening.load() ? "true" : "false")
+       << ",\"packets\":" << G_artnet_packets.load()
+       << ",\"last_packet_age_ms\":" << (last ? steady_ms() - last : -1) << ",\"channels\":[";
+    for (int c = 0; c < artnet::kChannelCount; ++c)
+        ss << (c ? "," : "") << "{\"channel\":" << c + 1 << ",\"name\":\"" << artnet::kChannelNames[c]
+           << "\",\"help\":\"" << artnet::kChannelHelp[c] << "\"}";
+    ss << "]}";
+    return ss.str();
+}
+
 int main(int argc, char* argv[]) {
     int http_port = 8000;
     for (int i=1;i<argc;++i) {
@@ -3622,6 +3779,7 @@ int main(int argc, char* argv[]) {
         while (G_running) { std::this_thread::sleep_for(1s); save_settings_if_changed(); }
         save_settings_if_changed();
     });
+    std::thread artnet_t(artnet_thread);
     std::thread midi_t(midi_thread);
     midi_t.detach(); // pumps a CFRunLoop forever; torn down on process exit
     httplib::Server svr;
@@ -3714,6 +3872,11 @@ int main(int argc, char* argv[]) {
         });
         if (json_has(req.body,"move_phase_degrees")) align_move_phases(targets);
         res.set_content(state_to_json(),"application/json");
+    });
+
+    // ── GET /api/artnet — Art-Net/DMX input status and the laser channel profile ─
+    svr.Get("/api/artnet",[](const httplib::Request&,httplib::Response& res){
+        res.set_content(artnet_status_json(),"application/json");
     });
 
     // ── GET /api/shapes — shapes and the look parameters each uses ─────────────
@@ -4007,7 +4170,7 @@ int main(int argc, char* argv[]) {
     // laser selector and LaserConfig's comment).
     svr.Post(R"(/api/lasers/(\d+))",[](const httplib::Request& req,httplib::Response& res){
         int id = std::stoi(std::string(req.matches[1]));
-        bool found = false; LaserConfig updated;
+        bool found = false, dmxChanged = false; LaserConfig updated;
         { std::lock_guard<std::mutex> lk(G_lasers_mtx);
           for (auto& l : G_lasers) {
               if (l.id != id) continue;
@@ -4017,6 +4180,9 @@ int main(int argc, char* argv[]) {
               if (json_has(req.body,"mirror_x")) l.mirror_x = json_bool(req.body,"mirror_x",l.mirror_x);
               if (json_has(req.body,"mirror_y")) l.mirror_y = json_bool(req.body,"mirror_y",l.mirror_y);
               if (json_has(req.body,"canvas")) l.canvas = json_bool(req.body,"canvas",l.canvas);
+              if (json_has(req.body,"dmx_enabled")) { l.dmx_enabled = json_bool(req.body,"dmx_enabled",l.dmx_enabled); dmxChanged = true; }
+              if (json_has(req.body,"dmx_universe")) l.dmx_universe = std::clamp(json_int(req.body,"dmx_universe",l.dmx_universe),0,32767);
+              if (json_has(req.body,"dmx_address"))  l.dmx_address  = std::clamp(json_int(req.body,"dmx_address",l.dmx_address),1,512);
               l.zone_x       = json_float(req.body,"zone_x",l.zone_x);
               l.zone_y       = json_float(req.body,"zone_y",l.zone_y);
               l.zone_scale_x = std::clamp(json_float(req.body,"zone_scale_x",l.zone_scale_x),0.1f,2.0f);
@@ -4026,6 +4192,8 @@ int main(int argc, char* argv[]) {
               updated = l; found = true; break;
           } }
         if (!found) { res.status=404; res.set_content("{\"error\":\"unknown laser id\"}","application/json"); return; }
+        // Without DMX the laser is at full brightness again.
+        if (dmxChanged && !updated.dmx_enabled) for_target_looks(LaserTargets{std::vector<int>{id}}, [](LookSlot& sl) { sl.dmx_dimmer = 1.0f; });
         save_lasers_to_disk();
         res.set_content(laser_config_to_json(updated),"application/json");
     });
@@ -4330,6 +4498,6 @@ int main(int argc, char* argv[]) {
 
     std::thread stop_t([&](){while(G_running)std::this_thread::sleep_for(100ms);svr.stop();});
     svr.listen("0.0.0.0",http_port);
-    stop_t.join(); laser_t.join(); settings_t.join();
+    stop_t.join(); laser_t.join(); settings_t.join(); artnet_t.join();
     return 0;
 }

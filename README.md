@@ -547,9 +547,10 @@ always apply to all lasers.
 | `POST /motion/hold/<0\|1>` | Momentary freeze: 1 = press (stops movement, rotation, and the rainbow hue cycle in place, remembering the prior speeds), 0 = release (restores them) |
 | `POST /rotation/reset` | Snap the rotation angle back to 0 and stop it spinning (sets `rotation_speed` to 0) |
 | `GET /api/lasers` | List every configured laser (DAC): `[ {"id","name","ip","armed","zone_x","zone_y","zone_scale_x","zone_scale_y","mirror_x","mirror_y","preview_x","preview_y","masks","connected"}, ...]` |
+| `GET /api/artnet` | Art-Net/DMX input status `{"port","listening","packets","last_packet_age_ms","channels":[{"channel","name","help"}]}` - the 16-channel laser fixture layout |
 | `POST /api/lasers/order` | Persist installation order: `{"ids":[3,1,2]}`; must contain every configured laser ID exactly once |
 | `POST /api/lasers` | Add a new laser: `{"name":"...","ip":"..."}` (`armed` defaults to `false`, i.e. configured but idle) |
-| `POST /api/lasers/<id>` | Update a laser: any of `{"name","ip","armed","canvas","zone_x","zone_y","zone_scale_x","zone_scale_y","mirror_x","mirror_y","preview_x","preview_y"}` - setting `armed` to `true` connects + streams this laser's own zone-calibrated output, `false` disconnects/idles it. `mirror_x`/`mirror_y` flip this laser's output horizontally/vertically in hardware and preview (both = rotated 180°, e.g. an upside-down mounted projector). `zone_x`/`zone_y` (-1..1, offset) and `zone_scale_x`/`zone_scale_y` (0.1..2, independent per-axis scale) are this laser's own pan/zoom calibration - set by dragging in the Zoning panel. `preview_x`/`preview_y` (0..1) are its position in the browser preview and do not affect hardware output; `canvas` (preview only) draws this laser's output on a virtual wall behind it instead of as beams |
+| `POST /api/lasers/<id>` | Update a laser: any of `{"name","ip","armed","canvas","dmx_enabled","dmx_universe","dmx_address","zone_x","zone_y","zone_scale_x","zone_scale_y","mirror_x","mirror_y","preview_x","preview_y"}` - setting `armed` to `true` connects + streams this laser's own zone-calibrated output, `false` disconnects/idles it. `mirror_x`/`mirror_y` flip this laser's output horizontally/vertically in hardware and preview (both = rotated 180°, e.g. an upside-down mounted projector). `zone_x`/`zone_y` (-1..1, offset) and `zone_scale_x`/`zone_scale_y` (0.1..2, independent per-axis scale) are this laser's own pan/zoom calibration - set by dragging in the Zoning panel. `preview_x`/`preview_y` (0..1) are its position in the browser preview and do not affect hardware output; `canvas` (preview only) draws this laser's output on a virtual wall behind it instead of as beams. `dmx_enabled`, `dmx_universe` (0-32767) and `dmx_address` (1-512) make it an Art-Net/DMX fixture - see "Art-Net / DMX control" |
 | `POST /api/lasers/<id>/masks` | Replace this laser's safety masks: `{"masks":[{"x0","y0","x1","y1","reduce","outline"}, ...]}` (complete list, up to 64). Coordinates are the laser's real output range (-1..1, y up, after the zone); `reduce` is 0..100 % of light removed inside; `outline` draws the border in red on the laser (setup aid, never saved). Invalid/non-numeric values → 400 |
 | `DELETE /api/lasers/<id>` | Remove a laser |
 | `GET /api/test-patterns` | The available official ILDA test patterns: `[{"id":"ilda_12k","label":"ILDA 12K","kpps":12}, {"id":"ilda_30k",...}]` |
@@ -620,6 +621,40 @@ client asks once a second whether a newer revision exists, and only downloads
 the layout when it changed. A client that is in Edit mode keeps its own copy
 and publishes it when it switches back to Run mode, then everyone else picks
 it up.
+
+## Art-Net / DMX control (optional)
+
+Any laser can also be driven from a lighting console or software as a DMX
+fixture over Art-Net. In **Lasers**, press **DMX** on a laser and set its
+**Universe** and start address (**Addr**); the laser then uses 16 channels from
+that address on. Give every laser its own address to control them separately,
+or the same universe and address to drive several together. The daemon listens
+on UDP 6454 (only while at least one laser has DMX on) - send Art-Net to the
+computer's IP or broadcast.
+
+**Last change wins.** Only a channel whose value *changed* overrides the look
+(and the first packet after switching DMX on applies every channel once), so a
+console that keeps sending its values doesn't lock out the UI, MIDI or cues:
+move a fader and it wins, touch anything else in BeamCommander and that wins.
+A laser's DMX values are not stored in cues, except through the Cue channel.
+
+| Ch | Function | Values |
+|---|---|---|
+| 1 | Dimmer | 0-255 = 0-100 % of this laser (on top of the master brightness) |
+| 2 | Shape | 7 equal steps: circle, line, triangle, square, wave, stars, text |
+| 3-5 | Red, Green, Blue | 0-255 = 0-1 |
+| 6 | Size | radius, 0-255 = 0-1 |
+| 7, 8 | Pos X, Pos Y | 128 = center, 0 = left/down, 255 = right/up |
+| 9 | Rotation | 128 = stopped, 0 = fast reverse, 255 = fast forward |
+| 10 | Move mode | 8 equal steps: none, circle, pan, tilt, tiltup, tiltdown, eight, random |
+| 11, 12 | Move speed, Move size | 0-255 = 0-6 (squared curve, fine at the low end) |
+| 13, 14 | Rainbow amount, speed | 0-255 = 0-1 and 0-4 |
+| 15 | Dots | dot density, 0-255 = 0-1 |
+| 16 | Cue | 0 = nothing, 1-128 = recall that cue on this laser (on every change) |
+
+Turning DMX off for a laser returns its dimmer to full. The same layout is
+served by `GET /api/artnet`, which also reports whether the daemon is
+listening and when the last packet arrived.
 
 ## MIDI control (optional)
 

@@ -755,8 +755,9 @@ h1 { margin: 0; font-size: 23px; line-height: 1.2; }
 .magic-existing-panel :deep(#lasers-panel .hint) { max-width: 860px; font-size: 12px; }
 .magic-existing-panel :deep(#lasers-panel .laser-list) { max-width: 980px; }
 .magic-existing-panel :deep(#lasers-panel .laser-row) { min-height: 48px; gap: 8px; padding: 8px; }
-.magic-existing-panel :deep(#lasers-panel input.name), .magic-existing-panel :deep(#lasers-panel input.ip) { padding: 8px; font-size: 13px; }
+.magic-existing-panel :deep(#lasers-panel input.name), .magic-existing-panel :deep(#lasers-panel input.ip) { padding: 8px; font-size: 13px; min-height: 40px; box-sizing: border-box; }
 .magic-existing-panel :deep(#lasers-panel button) { min-height: 40px; padding: 8px 10px; }
+.magic-existing-panel :deep(#lasers-panel .dmx-field input) { min-height: 40px; box-sizing: border-box; padding: 8px; font-size: 13px; }
 .preview-mode .magic-content { overflow: hidden; pointer-events: none; }
 .preview-page { display: flex; flex-direction: column; height: 100%; min-height: 0; padding: 8px 16px; }
 .preview-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; pointer-events: auto; }

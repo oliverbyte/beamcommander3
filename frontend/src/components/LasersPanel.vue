@@ -17,6 +17,7 @@
           @dragover.prevent="onDragOver($event, l.id)"
           @drop.prevent="onDrop($event, l.id)"
         >
+          <div class="laser-main">
           <span
             class="drag-handle"
             draggable="true"
@@ -37,6 +38,18 @@
             placeholder="IP address"
             @change="onReip(l, $event.target.value)"
           />
+          <button
+            class="dmx-btn"
+            :class="{ active: l.dmx_enabled }"
+            :title="l.dmx_enabled ? 'Stop controlling this laser via Art-Net/DMX' : 'Control this laser as a DMX fixture via Art-Net'"
+            @click="toggleDmx(l)"
+          >DMX</button>
+          <label class="dmx-field" :class="{ off: !l.dmx_enabled }" title="Art-Net universe (port address 0-32767)">Univ
+            <input type="number" min="0" max="32767" :value="l.dmx_universe" :disabled="!l.dmx_enabled" @change="onDmx(l, { dmx_universe: Number($event.target.value) })" />
+          </label>
+          <label class="dmx-field" :class="{ off: !l.dmx_enabled }" :title="`First DMX slot of this laser (1-512), uses ${channelCount} channels: ${l.dmx_address}-${l.dmx_address + channelCount - 1}. Lasers with the same universe and address are driven together.`">Addr
+            <input type="number" min="1" max="512" :class="{ bad: l.dmx_address + channelCount - 1 > 512 }" :value="l.dmx_address" :disabled="!l.dmx_enabled" @change="onDmx(l, { dmx_address: Number($event.target.value) })" />
+          </label>
           <button
             class="arm-btn"
             :class="{ active: l.armed }"
@@ -62,9 +75,22 @@
             @click="toggleCanvas(l)"
           >▭</button>
           <button class="del-btn" title="Remove laser" @click="onDelete(l)">✕</button>
-        </div>
+          </div>
+                  </div>
         <p v-if="!lasers.length" class="empty">No lasers configured yet.</p>
       </div>
+
+      <template v-if="anyDmx">
+        <hr />
+        <h2>Art-Net / DMX</h2>
+        <p class="hint" :class="{ warn: artnet && !artnet.listening }">{{ artnetStatus }}</p>
+        <details class="dmx-channels">
+          <summary>Channel layout ({{ channelCount }} channels per laser)</summary>
+          <table>
+            <tr v-for="c in artnet?.channels || []" :key="c.channel"><td>{{ c.channel }}</td><td>{{ c.name }}</td><td>{{ c.help }}</td></tr>
+          </table>
+        </details>
+      </template>
 
       <hr />
       <h2>Add laser</h2>
@@ -124,7 +150,7 @@
 // same Zone 1 show to all of them in parallel (not sequentially), so
 // arming more lasers never adds lag to the ones already streaming. Each
 // laser's own pan/zoom calibration is set separately, in the Zoning panel.
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import {
   lasers, fetchLasers, addLaser, updateLaser, deleteLaser, reorderLasers,
   laserState, testPatterns, fetchTestPatterns, setTestPattern,
@@ -205,10 +231,40 @@ async function toggleMirrorY(l) {
   try { await updateLaser(l.id, { mirror_y: !l.mirror_y }); error.value = null }
   catch (e) { error.value = String(e) }
 }
+async function toggleDmx(l) {
+  await onDmx(l, { dmx_enabled: !l.dmx_enabled })
+}
+async function onDmx(l, partial) {
+  try { await updateLaser(l.id, partial); error.value = null } catch (e) { error.value = String(e) }
+  refreshArtnet()
+}
 async function toggleCanvas(l) {
   try { await updateLaser(l.id, { canvas: !l.canvas }); error.value = null }
   catch (e) { error.value = String(e) }
 }
+// Art-Net listener status + the channel layout (GET /api/artnet), polled while
+// any laser is a DMX fixture.
+const artnet = ref(null)
+const anyDmx = computed(() => lasers.some((l) => l.dmx_enabled))
+const channelCount = computed(() => artnet.value?.channels?.length || 16)
+const artnetStatus = computed(() => {
+  const a = artnet.value
+  if (!a) return 'Art-Net status unavailable.'
+  if (!a.listening) return `Not listening on UDP ${a.port} - is another program using it exclusively? Retrying.`
+  if (a.last_packet_age_ms < 0) return `Listening on UDP ${a.port} - no Art-Net packets received yet.`
+  if (a.last_packet_age_ms > 3000) return `Listening on UDP ${a.port} - last packet ${Math.round(a.last_packet_age_ms / 1000)} s ago (${a.packets} so far).`
+  return `Receiving Art-Net on UDP ${a.port} (${a.packets} packets). A changed channel overrides the look; everything else stays controllable here.`
+})
+async function refreshArtnet() {
+  try { artnet.value = await (await fetch('/api/artnet')).json() } catch { /* keep the old status */ }
+}
+let artnetTimer = null
+watch(anyDmx, (on) => {
+  clearInterval(artnetTimer)
+  if (on) { refreshArtnet(); artnetTimer = setInterval(refreshArtnet, 1500) }
+}, { immediate: true })
+onBeforeUnmount(() => clearInterval(artnetTimer))
+
 async function onDelete(l) {
   try { await deleteLaser(l.id); error.value = null } catch (e) { error.value = String(e) }
 }
@@ -286,6 +342,22 @@ button:disabled { opacity:0.5; cursor:default; }
 .mirror-btn { flex-shrink:0; padding:4px 7px; }
 .mirror-btn.active { background:rgba(120,170,255,0.18); border-color:#78aaff; color:#78aaff; }
 .canvas-btn.active { background:rgba(143,184,255,0.25); border-color:#8fb8ff; color:#cfe0ff; }
+.laser-row { container-type:inline-size; }
+.laser-main { flex:1 1 auto; min-width:0; display:flex; align-items:center; gap:5px; }
+@container (max-width: 460px) { .laser-main { flex-wrap:wrap; } }
+.dmx-btn { flex-shrink:0; margin-left:6px; padding:4px 8px; font-size:10px; letter-spacing:.06em; }
+.dmx-btn.active { background:rgba(255,160,60,0.2); border-color:#ffa03c; color:#ffb25c; }
+.dmx-field { flex-shrink:0; display:flex; align-items:center; gap:4px; font-size:10px; color:#9aa0bd; }
+.dmx-field.off { opacity:.4; }
+.dmx-field input { width:52px; box-sizing:border-box; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.15); color:#cfd3e6; border-radius:4px; padding:4px 6px; font-size:11px; }
+.dmx-field input.bad { border-color:#ff8080; }
+.hint.warn { color:#ff8080; }
+.dmx-channels { font-size:10px; color:#9aa0bd; margin-bottom:6px; }
+.dmx-channels summary { cursor:pointer; }
+.dmx-channels table { border-collapse:collapse; margin-top:4px; }
+.dmx-channels td { padding:1px 6px 1px 0; vertical-align:top; line-height:1.35; }
+.dmx-channels td:first-child { color:#ffb25c; font-variant-numeric:tabular-nums; }
+.dmx-channels td:nth-child(2) { white-space:nowrap; color:#cfd3e6; }
 .del-btn { flex-shrink:0; padding:4px 7px; color:#ff8080; border-color:rgba(255,100,100,0.35); }
 
 .tp-buttons { display:flex; gap:5px; margin-bottom:8px; }
