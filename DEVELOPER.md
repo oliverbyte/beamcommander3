@@ -504,12 +504,20 @@ laser_daemon.cpp
   │       G_rainbow_phase) and a smoothed position (G_pos_x_smooth/
   │       G_pos_y_smooth) - see "Animation phase continuity" below
   │     - generates a Frame from the current LaserState every tick
-  │     - always broadcasts the frame over WebSocket at ~30fps (preview),
-  │       regardless of any hardware connection state
+  │     - ~30x per second, while a browser watches, hands the preview
+  │       frames to the WebSocket senders (publish_preview: newest
+  │       PreviewSnapshot only), regardless of any hardware connection state.
+  │       It never encodes or sends itself, so a slow network can't delay
+  │       laser output
   │     - owns one core::LaserController per configured+assigned laser
   │       (G_lasers) and, each tick, sends the same zone-transformed frame
   │       to every one of them that's connected + ready, in parallel - see
   │       "Lasers (multi-DAC output)" below
+  ├── WS /ws/points      one sender thread per browser: encodes the newest
+  │     snapshot (JSON, or binary/deflated with ?v=2&z=1, each once per frame)
+  │     and sends it; with ?v=2 at most 2 frames unacknowledged, so slow
+  │     links (WLAN, Raspberry Pi) skip frames instead of lagging. Decoder:
+  │     frontend/src/composables/previewFrame.js (+ previewFrame.test.js)
   ├── midi_thread()      optional, macOS/CoreMIDI only: auto-connects to
   │     every MIDI source, dispatches note/CC messages into the same
   │     LaserState - see "MIDI subsystem" below

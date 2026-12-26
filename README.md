@@ -582,7 +582,8 @@ always apply to all lasers.
 | `POST /api/network/status` \| `/api/network/scan` | Refresh the network status / search for WLANs (`networks`). `202` |
 | `POST /api/setup/done` | Close the quick setup for good |
 | `POST /api/update/check` \| `/api/update/install` | Ask the Pi's update service to look for the latest GitHub release, or to download and install it (BeamCommander3 restarts; settings are kept). `202`, or `404` where not supported |
-| `WS /ws/points` | Live preview stream, `{"pts":[[x,y,r,g,b],...]}` at ~30fps; when phase spreading is active, also includes `"laser_pts":{"<id>":[[x,y,r,g,b],...]}` for each configured laser |
+| `WS /ws/points` | Live preview stream, `{"pts":[[x,y,r,g,b],...]}` at ~30fps; when phase spreading is active, also includes `"laser_pts":{"<id>":[[x,y,r,g,b],...]}` for each configured laser. Always the newest frame: a client that reads slowly gets fewer frames, never stale ones |
+| `WS /ws/points?v=2[&z=1]` | The same stream as compact binary frames (what the UI uses; ~5x smaller, with `z=1` deflated, ~30x smaller than the JSON) with flow control: the client answers each frame with the text `a`, at most 2 frames are unanswered - so the preview stays live over WLAN and slow networks. Format: see `PreviewSnapshot` in `backend/laser_daemon.cpp` and `frontend/src/composables/previewFrame.js` |
 
 `POST /api/state` accepts a JSON body with any of: `shape`, `radius`, `points`,
 `rate_kpps`, `max_rate_kpps`, `intensity`, `flash_release_ms`, `r`, `g`, `b`,

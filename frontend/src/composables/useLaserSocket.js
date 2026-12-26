@@ -3,6 +3,7 @@
 //       POST /laser/connect/<ip>  POST /laser/disconnect
 //       GET /api/cues  POST /api/cue/<n>/save|recall|clear
 //       WS   /ws/points
+import { canInflate, decodePreviewMessage } from './previewFrame.js'
 import { reactive, watch } from 'vue'
 
 export const laserState = reactive({
@@ -99,7 +100,10 @@ export function onPoints(listener) { pointListener = listener }
 export function connectSocket() {
   if (socket) return
   const proto = window.location.protocol === 'https:' ? 'wss' : 'ws'
-  socket = new WebSocket(`${proto}://${window.location.host}/ws/points`)
+  // v=2: compact binary frames with flow control, z=1: compressed (see
+  // previewFrame.js) - small enough for a Raspberry Pi streaming over WLAN.
+  socket = new WebSocket(`${proto}://${window.location.host}/ws/points?v=2${canInflate ? '&z=1' : ''}`)
+  socket.binaryType = 'arraybuffer'
   socket.addEventListener('open',    () => { laserState.wsConnected = true })
   socket.addEventListener('close',   () => {
     laserState.wsConnected = false
@@ -107,11 +111,23 @@ export function connectSocket() {
     setTimeout(connectSocket, 1000)
   })
   socket.addEventListener('error',   () => socket && socket.close())
+  // Frames are decoded one after another (inflating is asynchronous), each
+  // acknowledged once shown: the daemon keeps at most 2 frames unanswered, so
+  // a slow link skips frames instead of queueing them up (the preview stays live).
+  let decoding = Promise.resolve()
   socket.addEventListener('message', (ev) => {
-    try {
-      const msg = JSON.parse(ev.data)
-      if (pointListener) pointListener(msg)
-    } catch (_) {}
+    const ws = ev.target
+    if (typeof ev.data === 'string') {
+      try { if (pointListener) pointListener(JSON.parse(ev.data)) } catch (_) { /* skip a bad frame */ }
+      return
+    }
+    decoding = decoding.then(async () => {
+      try {
+        const msg = await decodePreviewMessage(ev.data)
+        if (pointListener) pointListener(msg)
+      } catch (_) { /* skip a bad frame */ }
+      if (ws.readyState === WebSocket.OPEN) ws.send('a')
+    })
   })
 }
 

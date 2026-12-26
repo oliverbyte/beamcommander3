@@ -19,6 +19,11 @@
 
 #include <atomic>
 #include <cctype>
+#include <condition_variable>
+#include <cstdint>
+#ifdef BC3_HAVE_MINIZ
+#include "miniz.h"   // libera-laser's miniz: deflate for the preview stream
+#endif
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -1195,57 +1200,140 @@ static core::Frame make_frame(const LaserState& s, double movement_phase, double
 // A laser's flicker for the preview (its look's rate and on time, plus its
 // flicker phase as a time offset in seconds).
 struct PreviewFlicker { int id; float hz, onMs; double offset; };
-static std::string frame_to_ws_json(const core::Frame& fr,
-                                    const std::vector<std::pair<int, core::Frame>>& laserFrames,
-                                    double showTime, float flickerHz, float flickerOnMs,
-                                    const std::vector<PreviewFlicker>& flickers,
-                                    const std::vector<int>& testPatternLasers = {}, float testPatternKpps = 0.0f) {
-    std::ostringstream ss;
-    ss << std::fixed << std::setprecision(4);
-    auto writePoints = [&](const core::Frame& frame) {
-        ss << "[";
-        for (std::size_t i=0;i<frame.points.size();++i) {
-            if (i) ss<<',';
-            const auto& p=frame.points[i];
-            ss<<'['<<p.x<<','<<p.y<<','<<p.r<<','<<p.g<<','<<p.b<<']';
+// One preview frame as the laser thread hands it to the WebSocket senders
+// (publish_preview). It is encoded by the sender threads, not the laser
+// thread - each format once per frame, however many browsers watch.
+struct PreviewSnapshot {
+    core::Frame main;                                  // virtual preview laser (no lasers configured)
+    std::vector<std::pair<int, core::Frame>> lasers;   // every configured laser's real output
+    double t = 0;                                      // show clock
+    float flickerHz = 0, flickerOnMs = 0;              // virtual laser's flicker
+    std::vector<PreviewFlicker> flickers;
+    std::vector<int> testPatternLasers;
+    float testPatternKpps = 0;
+
+    const std::string& json() { std::call_once(jsonOnce_, [this]{ json_ = encode_json(); }); return json_; }
+    // Binary frame, deflated if `deflate` and this build has miniz. First
+    // byte: 'B' = the frame as is, 'Z' = the frame compressed (raw deflate,
+    // ~6x smaller again - what makes the preview fit through WLAN).
+    const std::string& binary(bool deflate) {
+        std::call_once(binOnce_, [this]{ bin_ = "B" + encode_binary(); });
+#ifdef BC3_HAVE_MINIZ
+        if (deflate) {
+            std::call_once(zOnce_, [this]{
+                size_t outLen = 0;
+                const int flags = (int)tdefl_create_comp_flags_from_zip_params(1, -MZ_DEFAULT_WINDOW_BITS, MZ_DEFAULT_STRATEGY);
+                void* out = tdefl_compress_mem_to_heap(bin_.data() + 1, bin_.size() - 1, &outLen, flags);
+                if (out) { z_ = "Z"; z_.append(static_cast<const char*>(out), outLen); mz_free(out); }
+            });
+            if (!z_.empty()) return z_;
         }
-        ss << "]";
-    };
-    // t = show clock (G_time) and fl = [flicker_hz, flicker_on_ms] of the
-    // virtual preview laser: the preview applies flicker per simulated point
-    // itself, in step with the laser (frames here are sent unflickered - see
-    // make_frame()).
-    ss << "{\"t\":" << std::setprecision(6) << showTime << std::setprecision(4)
-       << ",\"fl\":[" << flickerHz << ',' << flickerOnMs << "]";
-    // fll = per laser [flicker_hz, flicker_on_ms, time offset in s (flicker phase)] -
-    // every laser has its own look, so its own flicker.
-    ss << ",\"fll\":{";
-    for (std::size_t i = 0; i < flickers.size(); ++i)
-        ss << (i ? "," : "") << '\"' << flickers[i].id << "\":[" << flickers[i].hz << ',' << flickers[i].onMs << ','
-           << std::setprecision(6) << flickers[i].offset << std::setprecision(4) << ']';
-    ss << "}";
-    // tp = lasers showing a test pattern -> its point rate (kpps): the
-    // preview replays those at that rate and without flicker, like the DAC.
-    if (!testPatternLasers.empty()) {
-        ss << ",\"tp\":{";
-        for (std::size_t i = 0; i < testPatternLasers.size(); ++i)
-            ss << (i ? "," : "") << '\"' << testPatternLasers[i] << "\":" << testPatternKpps;
-        ss << "}";
+#else
+        (void)deflate;
+#endif
+        return bin_;
     }
-    ss << ",\"pts\":";
-    writePoints(fr);
-    if (!laserFrames.empty()) {
-        ss << ",\"laser_pts\":{";
-        for (std::size_t i=0;i<laserFrames.size();++i) {
-            if (i) ss << ',';
-            ss << '\"' << laserFrames[i].first << "\":";
-            writePoints(laserFrames[i].second);
+
+private:
+    std::once_flag jsonOnce_, binOnce_, zOnce_;
+    std::string json_, bin_, z_;
+
+    // t, fl, fll, tp - shared by both formats.
+    void write_meta(std::ostringstream& ss) const {
+        ss << std::fixed << std::setprecision(4);
+        // t = show clock (G_time) and fl = [flicker_hz, flicker_on_ms] of the
+        // virtual preview laser: the preview applies flicker per simulated point
+        // itself, in step with the laser (frames here are sent unflickered - see
+        // make_frame()).
+        ss << "\"t\":" << std::setprecision(6) << t << std::setprecision(4)
+           << ",\"fl\":[" << flickerHz << ',' << flickerOnMs << "]";
+        // fll = per laser [flicker_hz, flicker_on_ms, time offset in s (flicker phase)] -
+        // every laser has its own look, so its own flicker.
+        ss << ",\"fll\":{";
+        for (std::size_t i = 0; i < flickers.size(); ++i)
+            ss << (i ? "," : "") << '\"' << flickers[i].id << "\":[" << flickers[i].hz << ',' << flickers[i].onMs << ','
+               << std::setprecision(6) << flickers[i].offset << std::setprecision(4) << ']';
+        ss << "}";
+        // tp = lasers showing a test pattern -> its point rate (kpps): the
+        // preview replays those at that rate and without flicker, like the DAC.
+        if (!testPatternLasers.empty()) {
+            ss << ",\"tp\":{";
+            for (std::size_t i = 0; i < testPatternLasers.size(); ++i)
+                ss << (i ? "," : "") << '\"' << testPatternLasers[i] << "\":" << testPatternKpps;
+            ss << "}";
+        }
+    }
+
+    // Legacy text format (WS /ws/points): {"t","fl","fll","tp","pts":[[x,y,r,g,b],...],"laser_pts":{...}}
+    std::string encode_json() const {
+        std::ostringstream ss;
+        auto writePoints = [&](const core::Frame& frame) {
+            ss << "[";
+            for (std::size_t i=0;i<frame.points.size();++i) {
+                if (i) ss<<',';
+                const auto& p=frame.points[i];
+                ss<<'['<<p.x<<','<<p.y<<','<<p.r<<','<<p.g<<','<<p.b<<']';
+            }
+            ss << "]";
+        };
+        ss << "{";
+        write_meta(ss);
+        ss << ",\"pts\":";
+        writePoints(main);
+        if (!lasers.empty()) {
+            ss << ",\"laser_pts\":{";
+            for (std::size_t i=0;i<lasers.size();++i) {
+                if (i) ss << ',';
+                ss << '\"' << lasers[i].first << "\":";
+                writePoints(lasers[i].second);
+            }
+            ss << "}";
         }
         ss << "}";
+        return ss.str();
     }
-    ss << "}";
-    return ss.str();
-}
+
+    // Compact binary format (WS /ws/points?v=2), ~6x smaller than the JSON:
+    //   u32 LE  length of the JSON header
+    //   header  {"t","fl","fll","tp","blocks":[["main",n],["<laser id>",n],...]}
+    //   zero padding to a multiple of 8 bytes
+    //   points  per block, n x 8 bytes: i16 LE x, i16 LE y (value * 16384,
+    //           so +-2 covers any output), u8 r, u8 g, u8 b (0..255), u8 0
+    std::string encode_binary() const {
+        std::ostringstream hs;
+        hs << "{";
+        write_meta(hs);
+        hs << ",\"blocks\":[[\"main\"," << main.points.size() << "]";
+        for (const auto& [id, f] : lasers) hs << ",[\"" << id << "\"," << f.points.size() << "]";
+        hs << "]}";
+        const std::string header = hs.str();
+        std::size_t total = main.points.size();
+        for (const auto& [id, f] : lasers) total += f.points.size();
+        std::size_t start = (4 + header.size() + 7) & ~std::size_t(7);
+        std::string out(start + total * 8, '\0');
+        const uint32_t hl = (uint32_t)header.size();
+        for (int k = 0; k < 4; ++k) out[k] = (char)((hl >> (8 * k)) & 0xFF);
+        std::memcpy(&out[4], header.data(), header.size());
+        auto q = [](float v) {
+            float c = std::max(-2.0f, std::min(2.0f, v)) * 16384.0f;
+            return (int16_t)std::lround(std::max(-32767.0f, std::min(32767.0f, c)));
+        };
+        auto c8 = [](float v) { return (char)(uint8_t)std::lround(std::max(0.0f, std::min(1.0f, v)) * 255.0f); };
+        char* w = &out[start];
+        auto put = [&](const core::Frame& f) {
+            for (const auto& p : f.points) {
+                int16_t x = q(p.x), y = q(p.y);
+                w[0] = (char)(x & 0xFF); w[1] = (char)((x >> 8) & 0xFF);
+                w[2] = (char)(y & 0xFF); w[3] = (char)((y >> 8) & 0xFF);
+                w[4] = c8(p.r); w[5] = c8(p.g); w[6] = c8(p.b); w[7] = 0;
+                w += 8;
+            }
+        };
+        put(main);
+        for (const auto& [id, f] : lasers) put(f);
+        return out;
+    }
+};
 
 // A look's fields as JSON members (no braces), incl. its active cue layers.
 static void look_fields_json(std::ostringstream& ss, const LookSlot& sl) {
@@ -1329,12 +1417,20 @@ static std::string state_to_json() {
     return ss.str();
 }
 
-// ── WebSocket broadcast ────────────────────────────────────────────────────────
-static std::mutex                         G_ws_mtx;
-static std::set<httplib::ws::WebSocket*>  G_ws_clients;
-static void ws_broadcast(const std::string& msg) {
-    std::lock_guard<std::mutex> lk(G_ws_mtx);
-    for (auto* ws : G_ws_clients) ws->send(msg);
+// ── Preview stream (WS /ws/points) ─────────────────────────────────────────────
+// The laser thread never touches a socket: it only swaps in the newest
+// PreviewSnapshot here (and skips building one when nobody watches). Each
+// browser connection has its own sender thread that encodes and sends the
+// newest snapshot - so a slow network (WLAN, Raspberry Pi) only costs that
+// browser preview frames, never laser output timing.
+static std::mutex                        G_preview_mtx;
+static std::condition_variable           G_preview_cv;
+static std::shared_ptr<PreviewSnapshot>  G_preview;
+static uint64_t                          G_preview_seq = 0;
+static std::atomic<int>                  G_preview_clients{0};
+static void publish_preview(std::shared_ptr<PreviewSnapshot> snap) {
+    { std::lock_guard<std::mutex> lk(G_preview_mtx); G_preview = std::move(snap); ++G_preview_seq; }
+    G_preview_cv.notify_all();
 }
 
 // ── Signal ─────────────────────────────────────────────────────────────────────
@@ -1801,6 +1897,8 @@ static void laser_thread() {
             // yet still previews what it will show (unarmed lasers are
             // hidden in the 3D preview anyway). Without any configured laser
             // the single virtual preview laser still honours the gate.
+            // Nobody watching: only the point counts are needed (frame_points).
+            const bool watched = G_preview_clients.load() > 0;
             std::vector<std::pair<int, core::Frame>> previewFrames;
             std::vector<PreviewFlicker> flickers;
             std::vector<int> testPatternLasers;
@@ -1811,13 +1909,14 @@ static void laser_thread() {
                 const LaserState& fl = flickerOf(l.id);
                 flickers.push_back({l.id, fl.flicker_hz, fl.flicker_on_ms,
                                     flicker_phase_offset(li, fl.flicker_hz, fl.flicker_phase_degrees)});
+                previewPoints.emplace_back(l.id, frameFor(l.id, li).points.size());
+                if (!watched) continue;
                 core::Frame pf = frameFor(l.id, li);
                 bool previewAllowed = l.armed;
                 if (testPattern && l.armed) {
                     pf.points = testPoints; previewAllowed = testPatternRunnable;
                     testPatternLasers.push_back(l.id);
                 }
-                previewPoints.emplace_back(l.id, frameFor(l.id, li).points.size());
                 HardwareOutputParams pp = hardware_params(&l, snap, previewAllowed);
                 pp.blackout = false; // preview ignores blackout (see above)
                 finalize_hardware_frame(pf.points, pp);
@@ -1825,7 +1924,7 @@ static void laser_thread() {
             }
             core::Frame mainPreview;
             const LaserState& mainFlicker = order.empty() ? flickerOf(kVirtualLook) : snap;
-            if (lasers_snapshot.empty()) {
+            if (watched && lasers_snapshot.empty()) {
                 mainPreview = frameFor(kVirtualLook, 0);
                 HardwareOutputParams virt; virt.blackout = false; virt.outputAllowed = true; virt.gateLevel = g_gate_level;
                 finalize_hardware_frame(mainPreview.points, virt);
@@ -1835,10 +1934,18 @@ static void laser_thread() {
                 std::lock_guard<std::mutex> lk(G_mtx);
                 for (const auto& [id, n] : previewPoints) { auto it = G_looks.find(id); if (it != G_looks.end()) it->second.frame_points = n; }
             }
-            ws_broadcast(frame_to_ws_json(mainPreview, previewFrames, G_time,
-                                          order.empty() ? mainFlicker.flicker_hz : 0.0f,
-                                          order.empty() ? mainFlicker.flicker_on_ms : 0.0f, flickers,
-                                          testPatternLasers, testPattern ? testPattern->kpps : 0.0f));
+            if (watched) {
+                auto ps = std::make_shared<PreviewSnapshot>();
+                ps->main = std::move(mainPreview);
+                ps->lasers = std::move(previewFrames);
+                ps->t = G_time;
+                ps->flickerHz = order.empty() ? mainFlicker.flicker_hz : 0.0f;
+                ps->flickerOnMs = order.empty() ? mainFlicker.flicker_on_ms : 0.0f;
+                ps->flickers = std::move(flickers);
+                ps->testPatternLasers = std::move(testPatternLasers);
+                ps->testPatternKpps = testPattern ? testPattern->kpps : 0.0f;
+                publish_preview(std::move(ps));
+            }
         }
 
         if (anyHardwareReady) {
@@ -4571,11 +4678,50 @@ int main(int argc, char* argv[]) {
     }
 
     // ── WebSocket /ws/points ───────────────────────────────────────────────────
-    svr.WebSocket("/ws/points",[](const httplib::Request&,httplib::ws::WebSocket& ws){
-        {std::lock_guard<std::mutex> lk(G_ws_mtx);G_ws_clients.insert(&ws);}
+    // ?v=2: binary frames (PreviewSnapshot::encode_binary; &z=1: deflated
+    // when the browser can inflate them) with flow control - the browser
+    // answers every frame with the text message "a",
+    // and at most 2 frames are unanswered; on a slow link frames are skipped
+    // instead of queueing up, so the preview stays current. Without ?v=2:
+    // the documented JSON frames, newest frame only, no acknowledgements.
+    svr.WebSocket("/ws/points",[](const httplib::Request& req,httplib::ws::WebSocket& ws){
+        const bool binary = req.has_param("v") && req.get_param_value("v") == "2";
+        const bool deflate = binary && req.has_param("z") && req.get_param_value("z") == "1";
+        constexpr int kMaxInFlight = 2;
+        int inFlight = 0;          // guarded by G_preview_mtx
+        bool done = false;         // guarded by G_preview_mtx
+        ++G_preview_clients;
+        std::thread sender([&]{
+            uint64_t sent = 0;
+            for (;;) {
+                std::shared_ptr<PreviewSnapshot> snap;
+                {
+                    std::unique_lock<std::mutex> lk(G_preview_mtx);
+                    G_preview_cv.wait(lk, [&]{
+                        return done || !G_running ||
+                               (G_preview && G_preview_seq != sent && (!binary || inFlight < kMaxInFlight));
+                    });
+                    if (done || !G_running) break;
+                    snap = G_preview; sent = G_preview_seq;
+                    if (binary) ++inFlight;
+                }
+                bool ok;
+                if (binary) { const std::string& b = snap->binary(deflate); ok = ws.send(b.data(), b.size()); }
+                else ok = ws.send(snap->json());
+                if (!ok) { ws.close(); break; }
+            }
+        });
         std::string msg;
-        while(ws.read(msg)!=httplib::ws::ReadResult::Fail){}
-        {std::lock_guard<std::mutex> lk(G_ws_mtx);G_ws_clients.erase(&ws);}
+        while (ws.read(msg) != httplib::ws::ReadResult::Fail) {
+            if (binary && msg == "a") {
+                { std::lock_guard<std::mutex> lk(G_preview_mtx); if (inFlight > 0) --inFlight; }
+                G_preview_cv.notify_all();
+            }
+        }
+        { std::lock_guard<std::mutex> lk(G_preview_mtx); done = true; }
+        G_preview_cv.notify_all();
+        sender.join();
+        --G_preview_clients;
     });
 
     std::cout << "[laser_daemon] Listening on :" << http_port << "\n"

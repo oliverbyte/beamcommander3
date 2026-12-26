@@ -35,6 +35,13 @@ if (WIN32)
   target_link_libraries(laser_daemon PRIVATE ws2_32)
 endif()
 
+# Deflate for the browser preview stream, from libera-laser's bundled miniz
+# (built with its plugin support). Without it the preview is sent uncompressed.
+if (TARGET libera-miniz)
+  target_link_libraries(laser_daemon PRIVATE libera-miniz)
+  target_compile_definitions(laser_daemon PRIVATE BC3_HAVE_MINIZ=1)
+endif()
+
 # Backend unit tests (tests/test_*.cpp): the safety-critical hardware
 # output pipeline (safety masks, mask outlines, blackout/arm gate, zone -
 # see output_pipeline.h), show parameter smoothing (param_smoothing.h) and

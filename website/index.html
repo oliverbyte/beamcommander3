@@ -196,7 +196,7 @@
         <div class="feature-card">
           <span class="icon">🍓</span>
           <h3>Standalone Raspberry Pi</h3>
-          <p>Turn a Raspberry Pi (5, 4, 3 or 2 Model B) into a dedicated show box: it boots straight into BeamCommander3 with a fixed IP on the laser network, restarts it automatically after a crash or hang, and serves the UI to any phone, tablet or laptop - headless, just plug in a LAN cable. A quick setup adds a WLAN or second network for internet access while the show stays on the isolated laser network, and one click in the web UI updates it to the latest release. Your cues, Magic Touch layout, lasers and settings come along on the SD card.</p>
+          <p>Turn a Raspberry Pi (5, 4, 3 or 2 Model B) into a dedicated show box: it boots straight into BeamCommander3 with a fixed IP on the laser network, restarts it automatically after a crash or hang, and serves the UI with a smooth live preview to any phone, tablet or laptop, even over WLAN - headless, just plug in a LAN cable. A quick setup adds a WLAN or second network for internet access while the show stays on the isolated laser network, and one click in the web UI updates it to the latest release. Your cues, Magic Touch layout, lasers and settings come along on the SD card.</p>
         </div>
       </div>
     </div>
@@ -284,7 +284,7 @@ cd beamcommander3
         </div>
         <div class="install-card">
           <h3>🍓 Raspberry Pi</h3>
-          <p>Write a ready-to-boot SD card from a Mac (needs Docker Desktop and Node.js; the last argument is the Pi model, 2-5), put it in the Pi and power it up. Then open <code>http://10.10.10.40:8000</code>. The first open runs a quick setup (WLAN / second LAN address for updates). No MIDI on the Pi; a wired network gives the smoothest live preview.</p>
+          <p>Write a ready-to-boot SD card from a Mac (needs Docker Desktop and Node.js; the last argument is the Pi model, 2-5), put it in the Pi and power it up. Then open <code>http://10.10.10.40:8000</code>. The first open runs a quick setup (WLAN / second LAN address for updates). The live preview is compressed and stays live even over WLAN or slow networks; the laser output never waits for it. No MIDI on the Pi.</p>
           <pre><code>packaging/raspberry-pi/make_sdcard.sh disk4 5</code></pre>
           <p style="margin-top:0.6rem;"><a href="https://github.com/oliverbyte/beamcommander3/blob/main/packaging/raspberry-pi/README.md" target="_blank" rel="noopener">Raspberry Pi guide →</a></p>
         </div>
