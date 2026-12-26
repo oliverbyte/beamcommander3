@@ -18,6 +18,7 @@
 #include "artnet.h"          // Art-Net/DMX input: packet parser, laser channel profile (unit-tested, see backend/tests/)
 
 #include <atomic>
+#include <cctype>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -4471,6 +4472,104 @@ int main(int argc, char* argv[]) {
         res.set_content("{\"rev\":"+std::to_string(rev)+"}","application/json");
     });
 
+    // ── Raspberry Pi box: quick setup, network, software update ─────────────────
+    // The daemon runs unprivileged and never changes the system itself: it
+    // only drops request files into BC3_SYSTEM_DIR, which root systemd units
+    // pick up (packaging/raspberry-pi/files/beamcommander3-network.* and
+    // beamcommander3-update.*), and passes their status files from
+    // BC3_SYSTEM_STATE_DIR through. Without these env vars (desktop builds)
+    // all of this is "not supported" and the UI hides it.
+    //   GET  /api/system   {"supported","installed","setup_done","update":{..}|null,"network":{..}|null}
+    //   POST /api/update/check | /api/update/install
+    //   POST /api/network/status | /api/network/scan   (body optional: {"wifi_country"})
+    //   POST /api/network   {"lan_extra_ip","lan_gateway","lan_dns","wifi_ssid","wifi_password","wifi_country"}
+    //   POST /api/setup/done   (quick setup finished or skipped)
+    {
+        const char* sd = std::getenv("BC3_SYSTEM_DIR");
+        const char* st = std::getenv("BC3_SYSTEM_STATE_DIR");
+        const std::string sysDir = sd ? sd : "", stateDir = st ? st : "";
+        const bool supported = !sysDir.empty() && !stateDir.empty();
+        auto read_small = [](const std::string& path) {
+            std::ifstream f(path, std::ios::binary);
+            std::string s(16384, '\0');
+            f.read(&s[0], (std::streamsize)s.size());
+            s.resize((std::size_t)std::max<std::streamsize>(0, f.gcount()));
+            return trim_ws(s);
+        };
+        auto json_object_or_null = [](std::string s) {
+            return (s.size() >= 2 && s.front() == '{' && s.back() == '}') ? s : std::string("null");
+        };
+        auto not_supported = [](httplib::Response& res) {
+            res.status = 404;
+            res.set_content("{\"error\":\"only available on the Raspberry Pi box\"}", "application/json");
+        };
+        // Written to a temp file and renamed, so the path unit never sees half a request.
+        auto write_request = [sysDir](const std::string& name, const std::string& content) {
+            std::string tmp = sysDir + "/." + name + ".tmp";
+            { std::ofstream f(tmp, std::ios::trunc); f << content; if (!f.flush()) return false; }
+            std::error_code ec;
+            std::filesystem::rename(tmp, sysDir + "/" + name, ec);
+            return !ec;
+        };
+        svr.Get("/api/system",[=](const httplib::Request&,httplib::Response& res){
+            std::string version;   // VERSION file next to laser_daemon (Pi package)
+            for (char c : read_small(exe_dir() + "/VERSION"))
+                if (std::isalnum((unsigned char)c) || c == '.' || c == '-' || c == '_' || c == '+') version += c;
+            std::error_code ec;
+            bool setupDone = supported && std::filesystem::exists(sysDir + "/setup-done", ec);
+            res.set_content(std::string("{\"supported\":") + (supported ? "true" : "false") +
+                ",\"installed\":\"" + version + "\",\"setup_done\":" + (setupDone ? "true" : "false") +
+                ",\"update\":" + (supported ? json_object_or_null(read_small(stateDir + "/update-status.json")) : "null") +
+                ",\"network\":" + (supported ? json_object_or_null(read_small(stateDir + "/network-status.json")) : "null") +
+                "}", "application/json");
+        });
+        svr.Post(R"(/api/update/(check|install))",[=](const httplib::Request& req,httplib::Response& res){
+            if (!supported) return not_supported(res);
+            if (!write_request("update-request", req.matches[1].str() + "\n")) {
+                res.status=500; res.set_content("{\"error\":\"could not write the update request\"}","application/json"); return;
+            }
+            res.status = 202;
+            res.set_content("{\"requested\":\"" + req.matches[1].str() + "\"}","application/json");
+        });
+        // Network request: key=value lines for beamcommander3-network.sh, which
+        // validates every value again (it runs as root).
+        auto network_request = [=](const std::string& action, const std::string& body, httplib::Response& res,
+                                   const std::vector<std::pair<std::string, std::size_t>>& fields) {
+            std::string out = "action=" + action + "\n";
+            for (const auto& [key, maxLen] : fields) {
+                std::string v;
+                if (!json_has(body, key)) continue;
+                if (!json_string(body, key, v) || v.size() > maxLen ||
+                    std::any_of(v.begin(), v.end(), [](char c){ return (unsigned char)c < 0x20; })) {
+                    res.status = 400;
+                    res.set_content("{\"error\":\"invalid " + key + "\"}", "application/json");
+                    return;
+                }
+                out += key + "=" + v + "\n";
+            }
+            if (!write_request("network-request", out)) {
+                res.status=500; res.set_content("{\"error\":\"could not write the network request\"}","application/json"); return;
+            }
+            res.status = 202;
+            res.set_content("{\"requested\":\"" + action + "\"}","application/json");
+        };
+        svr.Post(R"(/api/network/(status|scan))",[=](const httplib::Request& req,httplib::Response& res){
+            if (!supported) return not_supported(res);
+            network_request(req.matches[1].str(), req.body, res, {{"wifi_country", 2}});
+        });
+        svr.Post("/api/network",[=](const httplib::Request& req,httplib::Response& res){
+            if (!supported) return not_supported(res);
+            network_request("apply", req.body, res, {{"lan_extra_ip", 18}, {"lan_gateway", 15}, {"lan_dns", 64},
+                                                     {"wifi_ssid", 32}, {"wifi_password", 63}, {"wifi_country", 2}});
+        });
+        svr.Post("/api/setup/done",[=](const httplib::Request&,httplib::Response& res){
+            if (!supported) return not_supported(res);
+            std::ofstream f(sysDir + "/setup-done", std::ios::trunc);
+            f << "1\n";
+            res.set_content("{\"setup_done\":true}","application/json");
+        });
+    }
+
     // ── WebSocket /ws/points ───────────────────────────────────────────────────
     svr.WebSocket("/ws/points",[](const httplib::Request&,httplib::ws::WebSocket& ws){
         {std::lock_guard<std::mutex> lk(G_ws_mtx);G_ws_clients.insert(&ws);}
@@ -4493,6 +4592,7 @@ int main(int argc, char* argv[]) {
               << "  GET /api/test-patterns   POST /api/test-pattern   (ILDA test patterns on armed lasers)\n"
               << "  POST /api/cue/<n>/ilda   GET/POST /api/ilda   GET/DELETE /api/ilda/<file>   GET /api/ilda/<file>/preview\n"
               << "  GET/POST /api/magic-touch   (shared Magic Touch layout)\n"
+              << "  GET /api/system   POST /api/update/check|install   POST /api/network[/status|/scan]   POST /api/setup/done   (Raspberry Pi box)\n"
               << "  WS   /ws/points\n"
               << "  MIDI: optional, see backend/midi_map.json (Akai APC40 mkII or any USB controller)\n";
 

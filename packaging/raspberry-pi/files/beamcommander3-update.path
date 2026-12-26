@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch for BeamCommander3 update requests from the web UI
+
+[Path]
+# Written by the laser daemon (POST /api/update/check|install).
+PathExists=/var/lib/beamcommander3/system/update-request
+Unit=beamcommander3-update.service
+
+[Install]
+WantedBy=multi-user.target

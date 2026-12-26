@@ -1,0 +1,8 @@
+[Unit]
+Description=BeamCommander3 network setup (requested in the web UI)
+After=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/beamcommander3/beamcommander3-network.sh
+TimeoutStartSec=3min

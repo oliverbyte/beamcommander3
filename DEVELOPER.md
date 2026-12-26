@@ -26,6 +26,10 @@ frontend/
   src/components/CuePanel.vue       Cue grid (save/recall/move/clear)
   src/components/ZoningPanel.vue    Drag-to-move/scale per-laser pan/zoom calibration
   src/components/LasersPanel.vue    Add/remove lasers (DACs), arm/disarm each one
+  src/components/QuickSetup.vue     Raspberry Pi box: network quick setup on first open
+  src/components/NetworkForm.vue    Raspberry Pi box: second LAN address, WLAN client
+  src/components/SystemSection.vue  Raspberry Pi box: Network + Software update (in LasersPanel)
+  src/composables/useSystem.js      Raspberry Pi box: GET /api/system state + polling
   src/components/LaserScene.vue     Three.js 3D preview, renders WS point stream
   src/components/TouchDock.vue      Bottom dock: opens panels, per-tab preview toggle
   src/components/FloatingPanel.vue  Shared draggable/resizable/maximizable panel wrapper
@@ -384,17 +388,51 @@ frontend as above, `cd frontend && npx playwright install chromium`, start
 
 ## Raspberry Pi (standalone)
 
-`packaging/raspberry-pi/` builds a standalone SD card for a Raspberry Pi 2
-Model B v1.1 (32-bit Raspberry Pi OS Lite, also boots on a Pi 3/4): static IP
-10.10.10.40, `laser_daemon` as a systemd service that starts at boot, restarts
+`packaging/raspberry-pi/` builds a standalone SD card for a Raspberry Pi 5/4/3
+(64-bit Raspberry Pi OS Lite, arm64) or a Pi 2 Model B v1.1 (32-bit, armhf):
+headless, static IP 10.10.10.40 + link-local on eth0, a quick setup in the UI
+on first open (second LAN address, WLAN for internet), `laser_daemon` as a systemd service that starts at boot, restarts
 after crashes and on hangs (health-check timer), and this rig's complete
-data set (cues, Magic Touch layout, lasers, Beam settings). `laser_daemon` is
-cross-built for armhf in an emulated `linux/arm/v7` Debian Trixie container
-(`build_daemon.sh`, CMake like the Windows build, libstdc++ linked
-statically). Everything else is set up on first boot from the boot partition
-(cloud-init `network-config`/`user-data`, `userconf.txt`,
-`files/install.sh`). Usage: `packaging/raspberry-pi/make_sdcard.sh disk4`,
-details in `packaging/raspberry-pi/README.md`.
+data set (cues, Magic Touch layout, lasers, Beam settings).
+
+- `build_daemon.sh <arm64|armhf>` builds `laser_daemon` in a debian:trixie
+  container running natively (arm64 on Apple Silicon and on the release
+  workflow's `ubuntu-24.04-arm` runner) with `docker_build.sh`: arm64
+  natively, armhf cross-compiled with Debian's `arm-linux-gnueabihf`
+  toolchain (CMake like the Windows build, libstdc++ linked statically).
+- `make_payload.sh` assembles the app package (`bc3/`: daemon, frontend,
+  seeds, systemd units, `files/install.sh`, `VERSION`). The SD card carries
+  it on the boot partition; every release ships it as
+  `beamcommander3-pi-<arch>.tar.gz` + `.sha256`.
+- `make_sdcard.sh diskN <model>` writes the card: image, cloud-init
+  `user-data` + generated `network-config` (eth0 static, `PI_IP`),
+  `userconf.txt`, `bc3/`.
+- `files/install.sh` installs or updates from whatever folder it is in
+  (staged in `/opt/beamcommander3.new`, swapped in, previous version kept as
+  `.old`); first install: `beamcommander3-network.sh init` (records the laser
+  address in `base-ip`, enables link-local on eth0); first boot: disables
+  cloud-init.
+- System requests from the UI, only when the daemon has `BC3_SYSTEM_DIR` and
+  `BC3_SYSTEM_STATE_DIR` set (i.e. on the Pi): `GET /api/system`, `POST
+  /api/update/check|install`, `POST /api/network[/status|/scan]`, `POST
+  /api/setup/done`. The unprivileged daemon only writes request files into
+  `/var/lib/beamcommander3/system/` (mode 700; `setup-done` marker too);
+  `.path` units start root oneshot services that answer in
+  `/var/lib/beamcommander3-system/`:
+  - `beamcommander3-update.sh`: resolves the latest release via
+    `github.com/<repo>/releases/latest`, downloads the package for `dpkg
+    --print-architecture`, verifies it, runs its `install.sh`, writes
+    `update-status.json` (`busy | available | up_to_date | done | failed`).
+  - `beamcommander3-network.sh`: validates the request again and applies it
+    with `nmcli` - eth0 keeps the laser address (`base-ip`) plus the optional
+    second address/gateway/DNS, WLAN client connection `bc3-wifi`; writes
+    `network-status.json` (+ `network.conf`, without the password).
+- Frontend: `composables/useSystem.js` (state + polling),
+  `QuickSetup.vue` (overlay on first open), `NetworkForm.vue`,
+  `SystemSection.vue` (Network + Software update in the Lasers panel); all
+  hidden when not supported.
+
+Details: `packaging/raspberry-pi/README.md`.
 
 ## Building for Windows
 

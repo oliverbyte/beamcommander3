@@ -134,13 +134,18 @@ compiler, Node.js, or source checkout needed.
 
 ### Raspberry Pi (standalone box)
 
-A Raspberry Pi (2 Model B or newer) can run BeamCommander3 on its own: it
+A Raspberry Pi (5, 4, 3 or 2 Model B) can run BeamCommander3 on its own: it
 boots straight into the laser daemon (restarted automatically after a crash)
 and serves the UI at `http://10.10.10.40:8000` to any phone, tablet or laptop
-on the laser network. Write the SD card from a Mac with
-`packaging/raspberry-pi/make_sdcard.sh` (needs Docker); see
-[packaging/raspberry-pi/README.md](packaging/raspberry-pi/README.md). There is
-no MIDI on the Pi.
+on the laser network. It runs headless: plug it into the laser network or
+straight into a laptop and open the UI. Write the SD card from a Mac with
+`packaging/raspberry-pi/make_sdcard.sh disk4 5` (the last argument is the Pi
+model; needs Docker); see
+[packaging/raspberry-pi/README.md](packaging/raspberry-pi/README.md). On the
+first open, a quick setup can add a second LAN address or a WLAN for
+internet access (the laser network address always stays); with internet the
+Pi updates itself to the latest release with one click: **Lasers** panel →
+**Software update**. There is no MIDI on the Pi.
 
 ### Updating: save and load your settings
 
@@ -189,8 +194,9 @@ change):
 
 #### On a Raspberry Pi
 
-Updating only the app on a running Pi keeps its settings (see
-[packaging/raspberry-pi/README.md](packaging/raspberry-pi/README.md)), but
+Updating only the app on a running Pi (**Lasers** panel → **Software
+update**, or see [packaging/raspberry-pi/README.md](packaging/raspberry-pi/README.md))
+keeps its settings, but
 writing a new SD card erases them - save them first and load them back
 afterwards. Run these from any computer on the laser network, in a terminal
 (macOS/Linux: Terminal, Windows 10/11: PowerShell or Command Prompt - `ssh`
@@ -571,6 +577,11 @@ always apply to all lasers.
 | `POST /api/cue/<from>/move/<to>` | Move slot `from`'s cue into slot `to` (overwriting it), clearing `from`. 404 if `from` is empty or `from == to` |
 | `GET /api/magic-touch[?rev=<n>]` | Shared Magic Touch layout: `{"rev":<n>,"layout":{...}\|null}`; with `?rev=` matching the current revision only `{"rev":<n>}` is returned (cheap polling) |
 | `POST /api/magic-touch` | Replace the shared Magic Touch layout (JSON object, ≤ 4 MB); returns the new `{"rev":<n>}`. Persisted in `magic_touch.json` |
+| `GET /api/system` | Raspberry Pi box: `{"supported":bool,"installed":"<version>","setup_done":bool,"update":{"state":"busy\|available\|up_to_date\|done\|failed","message","installed","latest","time"}\|null,"network":{"state","message","time","config":{...},"lan":{"base_ip","addresses"},"wifi":{"available","ip"},"internet":bool,"networks":[{"ssid","signal","secure"}]}\|null}`; `supported` is `false` on desktop builds |
+| `POST /api/network` | Apply the Pi's network settings: `{"lan_extra_ip":"192.168.1.50/24","lan_gateway","lan_dns","wifi_ssid","wifi_password","wifi_country":"DE"}` (empty: off; no `wifi_password`: keep the saved one). The laser network address always stays. `202` |
+| `POST /api/network/status` \| `/api/network/scan` | Refresh the network status / search for WLANs (`networks`). `202` |
+| `POST /api/setup/done` | Close the quick setup for good |
+| `POST /api/update/check` \| `/api/update/install` | Ask the Pi's update service to look for the latest GitHub release, or to download and install it (BeamCommander3 restarts; settings are kept). `202`, or `404` where not supported |
 | `WS /ws/points` | Live preview stream, `{"pts":[[x,y,r,g,b],...]}` at ~30fps; when phase spreading is active, also includes `"laser_pts":{"<id>":[[x,y,r,g,b],...]}` for each configured laser |
 
 `POST /api/state` accepts a JSON body with any of: `shape`, `radius`, `points`,

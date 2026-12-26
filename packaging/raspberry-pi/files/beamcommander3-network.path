@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch for BeamCommander3 network setup requests from the web UI
+
+[Path]
+# Written by the laser daemon (POST /api/network...).
+PathExists=/var/lib/beamcommander3/system/network-request
+Unit=beamcommander3-network.service
+
+[Install]
+WantedBy=multi-user.target

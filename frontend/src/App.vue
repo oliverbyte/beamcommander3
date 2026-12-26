@@ -2,6 +2,8 @@
 import { onMounted, ref } from 'vue'
 import LaserScene from './components/LaserScene.vue'
 import MagicTouchPanel from './components/MagicTouchPanel.vue'
+import QuickSetup from './components/QuickSetup.vue'
+import { refreshSystem } from './composables/useSystem.js'
 import { connectSocket, fetchFonts, fetchLasers, fetchShapes, fetchState, startStatusPolling } from './composables/useLaserSocket.js'
 
 const persistenceMs = ref(20)
@@ -20,6 +22,7 @@ onMounted(() => {
   fetchFonts().catch(() => {})
   fetchLasers().catch(() => {})
   startStatusPolling()
+  refreshSystem() // Raspberry Pi box: quick setup on first open
 })
 </script>
 
@@ -32,4 +35,5 @@ onMounted(() => {
     @update:preview-enabled="previewEnabled = $event"
     @page-change="activePage = $event"
   />
+  <QuickSetup />
 </template>

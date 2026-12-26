@@ -1,28 +1,45 @@
 #!/usr/bin/env bash
-# Writes a ready-to-boot BeamCommander3 SD card for a Raspberry Pi 2/3/4
-# (32-bit Raspberry Pi OS Lite) on macOS - see README.md in this folder.
+# Writes a ready-to-boot BeamCommander3 SD card for a Raspberry Pi on macOS -
+# see README.md in this folder.
 #
-#   packaging/raspberry-pi/make_sdcard.sh disk4
+#   packaging/raspberry-pi/make_sdcard.sh disk4 5    # Pi 5 (also 3, 4): 64-bit
+#   packaging/raspberry-pi/make_sdcard.sh disk4 2    # Pi 2 Model B: 32-bit
+#
+# The second argument is the Pi model (2, 3, 4 or 5; default 2). Pi 2 gets
+# 32-bit Raspberry Pi OS Lite (armhf), Pi 3/4/5 the 64-bit one (arm64).
 #
 # 1. syncs the current user data (app data dir -> backend/), so the
 #    card gets exactly the settings in use on this Mac,
 # 2. downloads + verifies Raspberry Pi OS Lite (cached in $BC3_PI_WORK),
-# 3. builds laser_daemon for armhf (build_daemon.sh) if not built yet and the
+# 3. builds laser_daemon for the Pi (build_daemon.sh) if not built yet and the
 #    frontend,
 # 4. writes the image to the card (asks for confirmation + sudo password),
 # 5. adds the first-boot setup to the boot partition: user + password,
-#    static IP (boot/network-config), and bc3/ (installed by files/install.sh).
+#    static IP on the laser network, and bc3/ (the app, installed by
+#    files/install.sh). Everything else (second LAN address, gateway, WLAN
+#    for internet/updates) is set in the web UI's quick setup on first open.
 #
 # Env: PI_USER (default bc3), PI_PASSWORD (asked if unset),
+#      PI_IP (default 10.10.10.40/24) - eth0 on the laser network,
 #      BC3_PI_WORK (default ~/bc3-pi), REBUILD=1 forces a daemon rebuild.
 set -euo pipefail
-DISK="${1:?usage: make_sdcard.sh diskN   (see: diskutil list external)}"
+DISK="${1:?usage: make_sdcard.sh diskN [2|3|4|5]   (see: diskutil list external)}"
+MODEL="${2:-2}"
+case "$MODEL" in
+  2)     ARCH=armhf ;;
+  3|4|5) ARCH=arm64 ;;
+  *) echo "unknown Pi model '$MODEL' - use 2, 3, 4 or 5"; exit 1 ;;
+esac
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 WORK="${BC3_PI_WORK:-$HOME/bc3-pi}"
-IMG_NAME=2026-10-06-raspios-trixie-armhf-lite
-IMG_URL="https://downloads.raspberrypi.com/raspios_lite_armhf/images/raspios_lite_armhf-2026-10-06/$IMG_NAME.img.xz"
+IMG_DATE=2026-10-06
+IMG_NAME="$IMG_DATE-raspios-trixie-$ARCH-lite"
+IMG_URL="https://downloads.raspberrypi.com/raspios_lite_$ARCH/images/raspios_lite_$ARCH-$IMG_DATE/$IMG_NAME.img.xz"
 PI_USER="${PI_USER:-bc3}"
+PI_IP="${PI_IP:-10.10.10.40/24}"
+[[ "$PI_IP" == */* ]] || PI_IP="$PI_IP/24"
+echo "[pi] Raspberry Pi $MODEL: Raspberry Pi OS Lite $ARCH ($IMG_DATE), eth0 ${PI_IP}"
 
 # ── Target disk: only an external, removable disk ──────────────────────────
 info="$(diskutil info "$DISK")"
@@ -50,25 +67,33 @@ if [[ ! -f "$IMG" ]]; then
 fi
 
 # ── Daemon + frontend ──────────────────────────────────────────────────────
-[[ -x "$WORK/out/laser_daemon" && -z "${REBUILD:-}" ]] || bash "$HERE/build_daemon.sh"
+DAEMON="$WORK/out/$ARCH/laser_daemon"
+[[ -x "$DAEMON" && -z "${REBUILD:-}" ]] || bash "$HERE/build_daemon.sh" "$ARCH"
 (cd "$REPO/frontend" && npm run build --silent)
 
 # ── Boot partition payload ─────────────────────────────────────────────────
 STAGE="$WORK/boot"
-rm -rf "$STAGE"; mkdir -p "$STAGE/bc3/data"
+rm -rf "$STAGE"; mkdir -p "$STAGE"
 touch "$STAGE/ssh"
 echo "$PI_USER:$(openssl passwd -6 "$PI_PASSWORD")" > "$STAGE/userconf.txt"
-cp "$HERE/boot/user-data" "$HERE/boot/network-config" "$STAGE/"
-cp "$HERE"/files/* "$STAGE/bc3/"
-cp "$WORK/out/laser_daemon" "$STAGE/bc3/"
-cp -R "$REPO/frontend/dist" "$STAGE/bc3/frontend_dist"
-# First-run seeds next to the binary (like the desktop releases) ...
-cp "$REPO"/backend/{cues,magic_touch,midi_map,lasers,settings}.json "$STAGE/bc3/"
-cp -R "$REPO/backend/ilda" "$STAGE/bc3/ilda"   # ILDA files the cues play
-cp "$REPO/backend/fonts/hershey/LICENSE-HERSHEY.txt" "$STAGE/bc3/"   # required with the embedded fonts
-# ... and the complete data set for the Pi's data directory.
-cp "$REPO"/backend/{cues,magic_touch,lasers,settings}.json "$STAGE/bc3/data/"
-chmod +x "$STAGE"/bc3/*.sh "$STAGE/bc3/laser_daemon"
+cp "$HERE/boot/user-data" "$STAGE/"
+bash "$HERE/make_payload.sh" "$DAEMON" "$STAGE/bc3"
+
+# cloud-init network config (netplan v2, NetworkManager): eth0 static on the
+# laser network, no gateway. More (a second LAN address, gateway, WLAN for
+# internet) is set up in the web UI's quick setup on first open.
+cat > "$STAGE/network-config" <<EOF
+# BeamCommander3: static IP on the laser network (written by make_sdcard.sh).
+network:
+  version: 2
+  renderer: NetworkManager
+  ethernets:
+    eth0:
+      dhcp4: false
+      dhcp6: false
+      addresses: [$PI_IP]
+      optional: true
+EOF
 
 # ── Write the card ─────────────────────────────────────────────────────────
 echo "[pi] writing image to /dev/r$DISK (a few minutes)..."
@@ -87,4 +112,4 @@ find "$BOOT" -name '._*' -delete 2>/dev/null || true
 sync
 diskutil eject "/dev/$DISK"
 echo "[pi] done - put the card into the Pi and power it up."
-echo "     UI: http://10.10.10.40:8000   SSH: ssh $PI_USER@10.10.10.40"
+echo "     UI: http://${PI_IP%/*}:8000   SSH: ssh $PI_USER@${PI_IP%/*}"

@@ -135,6 +135,8 @@
         <span class="tp-size-value">{{ sizePercent }}%</span>
       </label>
       <p v-if="testPatternStatus" class="tp-status" :class="{ warn: testPatternWarn }">{{ testPatternStatus }}</p>
+
+      <SystemSection />
     </div>
   </div>
 </template>
@@ -155,6 +157,7 @@ import {
   lasers, fetchLasers, addLaser, updateLaser, deleteLaser, reorderLasers,
   laserState, testPatterns, fetchTestPatterns, setTestPattern,
 } from '../composables/useLaserSocket.js'
+import SystemSection from './SystemSection.vue'
 
 const { popout } = defineProps({ popout: { type: Boolean, default: false } })
 

@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>BeamCommander3 — Laser Show Control for Laser Operators</title>
-  <meta name="description" content="BeamCommander3 is a free, open-source laser show controller: live multi-laser preview, phase-offset movement, 128 cues, ILDA file playback, laser text, a separate look per laser, official ILDA test patterns, per-laser zoning, Art-Net/DMX and MIDI control from a web page. Runs on macOS, Windows and as a standalone Raspberry Pi box.">
+  <meta name="description" content="BeamCommander3 is a free, open-source laser show controller: live multi-laser preview, phase-offset movement, 128 cues, ILDA file playback, laser text, a separate look per laser, official ILDA test patterns, per-laser zoning, Art-Net/DMX and MIDI control from a web page. Runs on macOS, Windows and as a standalone, self-updating Raspberry Pi box (Pi 2 to Pi 5).">
   <meta property="og:title" content="BeamCommander3 — Laser Show Control for Laser Operators">
   <meta property="og:description" content="Run a real laser show from any browser: movable per-laser previews, ordered phase-offset movement, 128 saved cues, zoning, and MIDI/foot pedal control. Free & open source.">
   <meta property="og:image" content="img/screenshot-background.png">
@@ -196,7 +196,7 @@
         <div class="feature-card">
           <span class="icon">🍓</span>
           <h3>Standalone Raspberry Pi</h3>
-          <p>Turn a Raspberry Pi (2 Model B or newer) into a dedicated show box: it boots straight into BeamCommander3 with a fixed IP on the laser network, restarts it automatically after a crash or hang, and serves the UI to any phone, tablet or laptop. Your cues, Magic Touch layout, lasers and settings come along on the SD card.</p>
+          <p>Turn a Raspberry Pi (5, 4, 3 or 2 Model B) into a dedicated show box: it boots straight into BeamCommander3 with a fixed IP on the laser network, restarts it automatically after a crash or hang, and serves the UI to any phone, tablet or laptop - headless, just plug in a LAN cable. A quick setup adds a WLAN or second network for internet access while the show stays on the isolated laser network, and one click in the web UI updates it to the latest release. Your cues, Magic Touch layout, lasers and settings come along on the SD card.</p>
         </div>
       </div>
     </div>
@@ -284,8 +284,8 @@ cd beamcommander3
         </div>
         <div class="install-card">
           <h3>🍓 Raspberry Pi</h3>
-          <p>Write a ready-to-boot SD card from a Mac (needs Docker Desktop and Node.js), put it in the Pi and power it up. Then open <code>http://10.10.10.40:8000</code>. No MIDI on the Pi; a wired network gives the smoothest live preview.</p>
-          <pre><code>packaging/raspberry-pi/make_sdcard.sh disk4</code></pre>
+          <p>Write a ready-to-boot SD card from a Mac (needs Docker Desktop and Node.js; the last argument is the Pi model, 2-5), put it in the Pi and power it up. Then open <code>http://10.10.10.40:8000</code>. The first open runs a quick setup (WLAN / second LAN address for updates). No MIDI on the Pi; a wired network gives the smoothest live preview.</p>
+          <pre><code>packaging/raspberry-pi/make_sdcard.sh disk4 5</code></pre>
           <p style="margin-top:0.6rem;"><a href="https://github.com/oliverbyte/beamcommander3/blob/main/packaging/raspberry-pi/README.md" target="_blank" rel="noopener">Raspberry Pi guide →</a></p>
         </div>
       </div>

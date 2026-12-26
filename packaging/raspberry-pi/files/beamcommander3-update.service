@@ -1,0 +1,9 @@
+[Unit]
+Description=BeamCommander3 software update from GitHub (requested in the web UI)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/beamcommander3/beamcommander3-update.sh
+TimeoutStartSec=20min
