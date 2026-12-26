@@ -28,7 +28,7 @@ frontend/
   src/components/LasersPanel.vue    Add/remove lasers (DACs), arm/disarm each one
   src/components/QuickSetup.vue     Raspberry Pi box: network quick setup on first open
   src/components/NetworkForm.vue    Raspberry Pi box: second LAN address, WLAN client
-  src/components/SystemSection.vue  Raspberry Pi box: Network + Software update (in LasersPanel)
+  src/components/SystemSection.vue  Raspberry Pi box: Network + Software update (menu page "System")
   src/composables/useSystem.js      Raspberry Pi box: GET /api/system state + polling
   src/components/LaserScene.vue     Three.js 3D preview, renders WS point stream
   src/components/TouchDock.vue      Bottom dock: opens panels, per-tab preview toggle
@@ -429,8 +429,8 @@ data set (cues, Magic Touch layout, lasers, Beam settings).
     `network-status.json` (+ `network.conf`, without the password).
 - Frontend: `composables/useSystem.js` (state + polling),
   `QuickSetup.vue` (overlay on first open), `NetworkForm.vue`,
-  `SystemSection.vue` (Network + Software update in the Lasers panel); all
-  hidden when not supported.
+  `SystemSection.vue` (Network + Software update: the "System" page of
+  `MagicTouchPanel.vue`); all hidden when not supported.
 
 Details: `packaging/raspberry-pi/README.md`.
 

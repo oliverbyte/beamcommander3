@@ -382,7 +382,7 @@ jobs:
             **Raspberry Pi**: `beamcommander3-pi-arm64.tar.gz` (64-bit
             Raspberry Pi OS, Pi 3/4/5) and `beamcommander3-pi-armhf.tar.gz`
             (32-bit, Pi 2 and newer). A BeamCommander3 Pi box installs these
-            itself: Lasers panel > **Software update**. New boxes: see
+            itself: menu **System** > **Software update**. New boxes: see
             `packaging/raspberry-pi/README.md`.
 
             All packages bundle the built frontend and all runtime

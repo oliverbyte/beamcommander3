@@ -45,8 +45,7 @@
 </template>
 
 <script setup>
-// Network settings of the Raspberry Pi box (quick setup and Lasers panel >
-// Network): a second static address on eth0 (+ gateway, DNS) and/or a WLAN
+// Network settings of the Raspberry Pi box (quick setup and the System page): a second static address on eth0 (+ gateway, DNS) and/or a WLAN
 // as a DHCP client - typically for internet access for software updates,
 // while the show runs on the isolated laser network. Applied as root by
 // packaging/raspberry-pi/files/beamcommander3-network.sh.

@@ -144,7 +144,7 @@ model; needs Docker); see
 [packaging/raspberry-pi/README.md](packaging/raspberry-pi/README.md). On the
 first open, a quick setup can add a second LAN address or a WLAN for
 internet access (the laser network address always stays); with internet the
-Pi updates itself to the latest release with one click: **Lasers** panel →
+Pi updates itself to the latest release with one click: menu **System** →
 **Software update**. There is no MIDI on the Pi.
 
 ### Updating: save and load your settings
@@ -194,7 +194,7 @@ change):
 
 #### On a Raspberry Pi
 
-Updating only the app on a running Pi (**Lasers** panel → **Software
+Updating only the app on a running Pi (menu **System** → **Software
 update**, or see [packaging/raspberry-pi/README.md](packaging/raspberry-pi/README.md))
 keeps its settings, but
 writing a new SD card erases them - save them first and load them back

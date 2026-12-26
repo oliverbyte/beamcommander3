@@ -1,6 +1,6 @@
 #!/bin/bash
 # Network setup of the BeamCommander3 Pi box, asked for in the web UI (quick
-# setup on first open, later Lasers panel > System > Network).
+# setup on first open, later menu System > Network).
 #
 # The laser daemon (unprivileged) writes a request to
 # /var/lib/beamcommander3/system/network-request, beamcommander3-network.path

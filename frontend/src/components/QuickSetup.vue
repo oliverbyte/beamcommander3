@@ -5,8 +5,8 @@
       <p class="intro">Welcome to your BeamCommander3 box{{ system.installed ? ` (${system.installed})` : '' }}.
         It runs the show on its own laser network. If it should also reach a
         second network or the internet - for one-click software updates - set
-        that up here. You can change it any time later in the
-        <b>Lasers</b> panel under <b>Network</b>.</p>
+        that up here. You can change it any time later under <b>System</b>
+        in the menu.</p>
       <NetworkForm />
       <div class="actions">
         <button @click="finish">Skip</button>

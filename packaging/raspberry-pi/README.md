@@ -14,7 +14,7 @@ Raspberry Pi 2 Model B v1.1 (32-bit).
 | Login | SSH/console, user `bc3` (password chosen when writing the card), sudo |
 | Daemon | `/opt/beamcommander3/laser_daemon`, systemd `beamcommander3.service` |
 | Data | `/var/lib/beamcommander3/BeamCommander3/` (on the SD card, persistent) |
-| Setup | quick setup on first open of the UI; later **Lasers** panel → **Network** / **Software update** |
+| Setup | quick setup on first open of the UI; later menu **System** (Network, Software update) |
 
 ## Write a card (macOS)
 
@@ -74,7 +74,7 @@ on it for the show:
 
 **Apply network settings** applies them right away (shows the addresses and
 whether the internet is reachable); **Finish** or **Skip** closes the quick
-setup for good. Change it any time later: **Lasers** panel → **Network**.
+setup for good. Change it any time later: menu **System** → **Network**.
 
 How it works: the daemon runs without root rights; it writes the request to
 `/var/lib/beamcommander3/system/network-request`, and
@@ -107,7 +107,8 @@ journalctl -u beamcommander3 -f
 
 ### From the web UI
 
-Open the **Lasers** panel and scroll to **Software update**: it shows the
+Open **System** in the menu (only shown on the Pi) and go to **Software
+update**: it shows the
 installed version. The Pi needs internet for it (quick setup / **Network**:
 WLAN or an additional LAN address with gateway). **Check for update** asks
 GitHub for the latest release;

@@ -6,7 +6,7 @@
       </div>
       <div class="page-nav">
         <button
-          v-for="item in PAGES" :key="item.id"
+          v-for="item in visiblePages" :key="item.id"
           class="page-nav-button"
           :class="{ active: activePage === item.id }"
           :aria-current="activePage === item.id ? 'page' : undefined"
@@ -261,6 +261,10 @@
           <LasersPanel popout />
         </div>
 
+        <div v-else-if="activePage === 'system'" class="magic-existing-panel">
+          <SystemSection />
+        </div>
+
         <div v-else-if="activePage === 'preview'" class="preview-page">
           <section class="preview-heading">
             <h2>Laser preview</h2>
@@ -324,6 +328,8 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import CuePanel from './CuePanel.vue'
 import ZoningPanel from './ZoningPanel.vue'
 import LasersPanel from './LasersPanel.vue'
+import SystemSection from './SystemSection.vue'
+import { system } from '../composables/useSystem.js'
 import MagicTouchBuilder from './MagicTouchBuilder.vue'
 import LaserSelectionBar from './LaserSelectionBar.vue'
 import { MOVE_ICONS, SHAPE_ICONS } from './magicIcons.js'
@@ -350,7 +356,10 @@ const PAGES = [
   { id: 'lasers', label: 'Lasers', title: 'Lasers', description: 'Configure and arm connected laser projectors.' },
   { id: 'zoning', label: 'Zoning', title: 'Zoning', description: 'Calibrate the output area for each laser.' },
   { id: 'beam', label: 'Beam', title: 'Beam', description: 'Projector settings - saved centrally, not in cues.' },
+  { id: 'system', label: 'System', title: 'System', description: 'Network and software update of the Raspberry Pi box.' },
 ]
+// "System" only on the Raspberry Pi box (GET /api/system: supported).
+const visiblePages = computed(() => PAGES.filter((item) => item.id !== 'system' || system.supported))
 const PAGE_ICONS = {
   cues: '<svg viewBox="0 0 24 24" fill="none"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 3v18M16 3v18M3 8h5M16 8h5M3 16h5M16 16h5"/></svg>',
   color: '<svg viewBox="0 0 24 24" fill="none"><path d="M12 3a9 9 0 100 18h1.2a2 2 0 001.4-3.4 1.8 1.8 0 011.3-3.1H18a3 3 0 003-3c0-4.7-4-8.5-9-8.5Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7.5" r="1"/><circle cx="15" cy="8" r="1"/></svg>',
@@ -361,6 +370,7 @@ const PAGE_ICONS = {
   master: '<svg viewBox="0 0 24 24" fill="none"><path d="M12 3v18M5 7h14M7 17h10"/><circle cx="8" cy="7" r="2"/><circle cx="16" cy="17" r="2"/></svg>',
   zoning: '<svg viewBox="0 0 24 24" fill="none"><polygon points="2 6 9 3 15 6 22 3 22 18 15 21 9 18 2 21"/><path d="M9 3v15M15 6v15"/></svg>',
   lasers: '<svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8a6 6 0 010 8.4M7.8 7.8a6 6 0 000 8.4M19 4.9a10 10 0 010 14.2M5 4.9a10 10 0 000 14.2"/></svg>',
+  system: '<svg viewBox="0 0 24 24" fill="none"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/><path d="M12 7v3m0 0 2-1m-2 1-2-1"/></svg>',
   preview: '<svg viewBox="0 0 24 24" fill="none"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>',
 }
 const COLOR_PRESETS = [
