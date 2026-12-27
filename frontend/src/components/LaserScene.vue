@@ -31,6 +31,7 @@ import { fetchLasers, lasers, laserSelection, laserState, onPoints, patchLaserLo
 // Lasers selected in this browser (look controls act on them) - highlighted on the preview markers.
 const selectedIds = computed(() => (laserSelection.ids.length, selectedLaserIds()))
 import { createClockSync, flickerIsLit } from './showFx.js'
+import { createPlayout } from './playout.js'
 
 const props = defineProps({
   persistenceMs: { type: Number, default: 20 },
@@ -461,8 +462,19 @@ let flicker = [0, 0] // [rate Hz, on time ms] of the virtual preview laser (no l
 let laserFlicker = {} // laser id -> [rate Hz, on time ms, offset s] - every laser's own look, own flicker
 let testPatternRates = {} // laser id -> kpps, for armed lasers showing an ILDA test pattern
 
+// Frames are played out by their show time through a small adaptive jitter
+// buffer (playout.js), so network jitter (WLAN, Raspberry Pi) doesn't show
+// as jumps: the preview runs `playout.delay` behind the show - a few ms on a
+// cable, ~0.1 s on a jittery WLAN.
+const playout = createPlayout()
+
 function handleIncomingPoints(msg) {
-  if (Number.isFinite(msg.t)) clockSync.update(msg.t, performance.now() / 1000)
+  const now = performance.now() / 1000
+  if (Number.isFinite(msg.t)) clockSync.update(msg.t, now)
+  playout.push(msg, clockSync.toServer(now))
+}
+
+function showFrame(msg) {
   if (Array.isArray(msg.fl)) flicker = msg.fl
   laserFlicker = msg.fll || {}
   testPatternRates = msg.tp || {}
@@ -542,7 +554,8 @@ function emitLaserScan(stream, now) {
     const scale = (r > 1 || g > 1 || b > 1) ? 1 / 255 : 1
     let cr = r * scale, cg = g * scale, cb = b * scale
     const fl = laserFlicker[stream.id] || [flicker[0], flicker[1], 0]
-    if (!testPatternKpps && fl[0] > 0 && !flickerIsLit(clockSync.toServer(t) + fl[2], fl[0], fl[1])) cr = cg = cb = 0
+    // Show time of this point: the preview runs playout.delay behind the show.
+    if (!testPatternKpps && fl[0] > 0 && !flickerIsLit(clockSync.toServer(t) - playout.delay + fl[2], fl[0], fl[1])) cr = cg = cb = 0
     // Point colors already carry master brightness, gate/flash and masks
     // (the daemon sends the real output), so no extra intensity factor here.
     const fanBrightness = Math.min(1, Math.max(0.01, 5 / frame.length))
@@ -696,6 +709,8 @@ function animate() {
 
   controls.update()
   positionLaserSources()
+  const due = playout.take(clockSync.toServer(now))
+  if (due) showFrame(due)
   prepareContinuation()
   emitScanPoints(now)
 

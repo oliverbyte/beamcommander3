@@ -553,6 +553,7 @@ always apply to all lasers.
 | `POST /motion/hold/<0\|1>` | Momentary freeze: 1 = press (stops movement, rotation, and the rainbow hue cycle in place, remembering the prior speeds), 0 = release (restores them) |
 | `POST /rotation/reset` | Snap the rotation angle back to 0 and stop it spinning (sets `rotation_speed` to 0) |
 | `GET /api/lasers` | List every configured laser (DAC): `[ {"id","name","ip","armed","zone_x","zone_y","zone_scale_x","zone_scale_y","mirror_x","mirror_y","preview_x","preview_y","masks","connected"}, ...]` |
+| `GET /api/perf` | Where the daemon's time goes over the last ~2 s - to tell a slow machine from a slow network: `{"window_s","preview_fps","preview_clients","tick_ms","render_ms","preview_ms","hw_gap_ms","encode_ms","send_ms"}`, each `{"avg","max","n"}` in ms (`hw_gap_ms`: time between two frames sent to the same laser) |
 | `GET /api/artnet` | Art-Net/DMX input status `{"port","listening","packets","last_packet_age_ms","channels":[{"channel","name","help"}]}` - the 16-channel laser fixture layout |
 | `POST /api/lasers/order` | Persist installation order: `{"ids":[3,1,2]}`; must contain every configured laser ID exactly once |
 | `POST /api/lasers` | Add a new laser: `{"name":"...","ip":"..."}` (`armed` defaults to `false`, i.e. configured but idle) |
@@ -583,7 +584,7 @@ always apply to all lasers.
 | `POST /api/setup/done` | Close the quick setup for good |
 | `POST /api/update/check` \| `/api/update/install` | Ask the Pi's update service to look for the latest GitHub release, or to download and install it (BeamCommander3 restarts; settings are kept). `202`, or `404` where not supported |
 | `WS /ws/points` | Live preview stream, `{"pts":[[x,y,r,g,b],...]}` at ~30fps; when phase spreading is active, also includes `"laser_pts":{"<id>":[[x,y,r,g,b],...]}` for each configured laser. Always the newest frame: a client that reads slowly gets fewer frames, never stale ones |
-| `WS /ws/points?v=2[&z=1]` | The same stream as compact binary frames (what the UI uses; ~5x smaller, with `z=1` deflated, ~30x smaller than the JSON) with flow control: the client answers each frame with the text `a`, at most 2 frames are unanswered - so the preview stays live over WLAN and slow networks. Format: see `PreviewSnapshot` in `backend/laser_daemon.cpp` and `frontend/src/composables/previewFrame.js` |
+| `WS /ws/points?v=2[&z=1]` | The same stream as compact binary frames (what the UI uses; ~5x smaller, with `z=1` deflated, ~30x smaller than the JSON) with flow control: the client answers each frame with the text `a`; at most 6 frames and 32 KiB are unanswered - so the preview stays live over WLAN and slow networks. The UI plays frames by their show time `t` through a small adaptive jitter buffer (`frontend/src/components/playout.js`), so network jitter does not show as jumps. Format: see `PreviewSnapshot` in `backend/laser_daemon.cpp` and `frontend/src/composables/previewFrame.js` |
 
 `POST /api/state` accepts a JSON body with any of: `shape`, `radius`, `points`,
 `rate_kpps`, `max_rate_kpps`, `intensity`, `flash_release_ms`, `r`, `g`, `b`,

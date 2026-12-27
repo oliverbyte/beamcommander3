@@ -515,9 +515,12 @@ laser_daemon.cpp
   │       "Lasers (multi-DAC output)" below
   ├── WS /ws/points      one sender thread per browser: encodes the newest
   │     snapshot (JSON, or binary/deflated with ?v=2&z=1, each once per frame)
-  │     and sends it; with ?v=2 at most 2 frames unacknowledged, so slow
+  │     and sends it; with ?v=2 at most 6 frames / 32 KiB unacknowledged, so slow
   │     links (WLAN, Raspberry Pi) skip frames instead of lagging. Decoder:
   │     frontend/src/composables/previewFrame.js (+ previewFrame.test.js)
+  │     Browser: frontend/src/components/playout.js (+ playout.test.js) plays
+  │     frames by show time with an adaptive delay (jitter buffer).
+  │     GET /api/perf: loop/render/preview/encode/send times + DAC frame gaps.
   ├── midi_thread()      optional, macOS/CoreMIDI only: auto-connects to
   │     every MIDI source, dispatches note/CC messages into the same
   │     LaserState - see "MIDI subsystem" below

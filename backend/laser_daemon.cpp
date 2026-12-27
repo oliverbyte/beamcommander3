@@ -21,6 +21,7 @@
 #include <cctype>
 #include <condition_variable>
 #include <cstdint>
+#include <deque>
 #ifdef BC3_HAVE_MINIZ
 #include "miniz.h"   // libera-laser's miniz: deflate for the preview stream
 #endif
@@ -1428,6 +1429,47 @@ static std::condition_variable           G_preview_cv;
 static std::shared_ptr<PreviewSnapshot>  G_preview;
 static uint64_t                          G_preview_seq = 0;
 static std::atomic<int>                  G_preview_clients{0};
+// ── Performance counters (GET /api/perf) ───────────────────────────────────────
+// Rolling 2 s window of what the daemon spends its time on, to tell a slow
+// Pi from a slow network when the preview or the output stutters. Cheap: a
+// few clock reads per tick.
+struct PerfStat {
+    double sum = 0, max = 0; long n = 0;
+    void add(double v) { sum += v; max = std::max(max, v); ++n; }
+    std::string json() const {
+        std::ostringstream ss; ss << std::fixed << std::setprecision(2);
+        ss << "{\"avg\":" << (n ? sum / n : 0.0) << ",\"max\":" << max << ",\"n\":" << n << "}";
+        return ss.str();
+    }
+};
+struct PerfWindow {
+    PerfStat tick;      // laser loop iteration doing work (render, preview, DAC sends), ms
+    PerfStat render;    // drawing looks into frames (render_look_frame), ms per tick
+    PerfStat preview;   // preparing the preview snapshot in the laser loop, ms
+    PerfStat hwGap;     // time between two frames sent to the same DAC, ms
+    PerfStat encode;    // sender threads: encoding/compressing one preview frame, ms
+    PerfStat send;      // sender threads: writing one preview frame to the socket, ms
+    long previewFrames = 0;
+    double seconds = 0;
+};
+static std::mutex  G_perf_mtx;
+static PerfWindow  G_perf_cur, G_perf_last;
+static std::chrono::steady_clock::time_point G_perf_since = std::chrono::steady_clock::now();
+template <class F> static void perf_add(F&& f) { std::lock_guard<std::mutex> lk(G_perf_mtx); f(G_perf_cur); }
+static void perf_roll() {   // called by the laser loop
+    auto now = std::chrono::steady_clock::now();
+    std::lock_guard<std::mutex> lk(G_perf_mtx);
+    double secs = std::chrono::duration<double>(now - G_perf_since).count();
+    if (secs < 2.0) return;
+    G_perf_cur.seconds = secs;
+    G_perf_last = G_perf_cur;
+    G_perf_cur = PerfWindow{};
+    G_perf_since = now;
+}
+static double ms_since(std::chrono::steady_clock::time_point t0) {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+}
+
 static void publish_preview(std::shared_ptr<PreviewSnapshot> snap) {
     { std::lock_guard<std::mutex> lk(G_preview_mtx); G_preview = std::move(snap); ++G_preview_seq; }
     G_preview_cv.notify_all();
@@ -1666,6 +1708,7 @@ static void laser_thread() {
         // independent 20ms floor so one DAC's pacing can never starve or
         // be starved by another's.
         std::chrono::steady_clock::time_point last_hw_send        = std::chrono::steady_clock::now() - 1s;
+        bool hw_sent = false;   // for the hw_gap_ms counter: no gap before the first frame
         std::chrono::steady_clock::time_point next_connect_attempt = std::chrono::steady_clock::now();
         // Continuous point clock for exact per-point flicker (show_fx.h).
         FlickerTimeline flicker;
@@ -1785,14 +1828,14 @@ static void laser_thread() {
 
             // IP changed (or cleared): the old connection points at the wrong device.
             if (rt.ctrl && rt.connected_ip != l.ip) {
-                rt.ctrl->setArmed(false); rt.ctrl.reset(); rt.connected_ip.clear();
+                rt.ctrl->setArmed(false); rt.ctrl.reset(); rt.connected_ip.clear(); rt.hw_sent = false;
                 rt.output_armed = false;
                 std::cout << "[laser] " << l.name << " IP changed - connection released\n" << std::flush;
             }
 
             if (!wantsOutput) {
                 if (rt.ctrl) {
-                    rt.ctrl->setArmed(false); rt.ctrl.reset(); rt.connected_ip.clear();
+                    rt.ctrl->setArmed(false); rt.ctrl.reset(); rt.connected_ip.clear(); rt.hw_sent = false;
                     rt.output_armed = false;
                     std::cout << "[laser] " << l.name << " disarmed - connection released\n" << std::flush;
                 }
@@ -1845,10 +1888,13 @@ static void laser_thread() {
         }
         bool previewDue = (now_tp - last_preview) >= 33ms;
 
+        perf_roll();
         if (!anyHardwareReady && !previewDue) {
             std::this_thread::sleep_for(1ms);
             continue;
         }
+        const auto tickStart = Clock::now();
+        double renderMs = 0;
 
         // Each laser's look, copied under the lock and drawn unlocked below,
         // only for the lasers that need a frame this tick (cached).
@@ -1866,8 +1912,10 @@ static void laser_thread() {
             if (it != frames.end()) return it->second;
             core::Frame f;
             auto in = inputs.find(id);
+            const auto r0 = Clock::now();
             if (in != inputs.end()) f = render_look_frame(in->second, k);
             else f.points.push_back(core::LaserPoint{0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f}); // look not there yet: dark
+            renderMs += ms_since(r0);
             return frames.emplace(id, std::move(f)).first->second;
         };
         // A laser's flicker settings come with its look.
@@ -1886,6 +1934,7 @@ static void laser_thread() {
 
         if (previewDue) {
             last_preview = now_tp;
+            const auto previewStart = Clock::now();
             // The preview shows exactly what each laser outputs: every
             // configured laser's frame goes through the same
             // finalize_hardware_frame() as its DAC copy below (master
@@ -1946,6 +1995,8 @@ static void laser_thread() {
                 ps->testPatternKpps = testPattern ? testPattern->kpps : 0.0f;
                 publish_preview(std::move(ps));
             }
+            const double previewMs = ms_since(previewStart);
+            perf_add([&](PerfWindow& w) { w.preview.add(previewMs); if (watched) ++w.previewFrames; });
         }
 
         if (anyHardwareReady) {
@@ -1955,6 +2006,11 @@ static void laser_thread() {
             for (auto& [id, rt] : runtimes) {
                 if (!rt.ctrl) continue;
                 if (!(rt.ctrl->isReadyForNewFrame() && (now_tp - rt.last_hw_send) >= 20ms)) continue;
+                if (rt.hw_sent) {
+                    const double gap = std::chrono::duration<double, std::milli>(now_tp - rt.last_hw_send).count();
+                    perf_add([&](PerfWindow& w) { w.hwGap.add(gap); });
+                }
+                rt.hw_sent = true;
                 rt.last_hw_send = now_tp;
 
                 const LaserConfig* cfg = nullptr;
@@ -2000,6 +2056,8 @@ static void laser_thread() {
                 rt.ctrl->sendFrame(std::move(toSend));
             }
         }
+        const double tickMs = ms_since(tickStart);
+        perf_add([&](PerfWindow& w) { w.tick.add(tickMs); w.render.add(renderMs); });
     }
     for (auto& [id, rt] : runtimes) if (rt.ctrl) rt.ctrl->setArmed(false);
     sys.shutdown();
@@ -3982,6 +4040,22 @@ int main(int argc, char* argv[]) {
         res.set_content(state_to_json(),"application/json");
     });
 
+    // ── GET /api/perf — where the time goes (last ~2 s window) ─────────────────
+    // {"window_s","preview_fps","preview_clients","tick_ms":{avg,max,n},
+    //  "render_ms","preview_ms","hw_gap_ms","encode_ms","send_ms"} - see PerfWindow.
+    svr.Get("/api/perf",[](const httplib::Request&,httplib::Response& res){
+        PerfWindow w;
+        { std::lock_guard<std::mutex> lk(G_perf_mtx); w = G_perf_last; }
+        std::ostringstream ss; ss << std::fixed << std::setprecision(2);
+        ss << "{\"window_s\":" << w.seconds
+           << ",\"preview_fps\":" << (w.seconds > 0 ? w.previewFrames / w.seconds : 0.0)
+           << ",\"preview_clients\":" << G_preview_clients.load()
+           << ",\"tick_ms\":" << w.tick.json() << ",\"render_ms\":" << w.render.json()
+           << ",\"preview_ms\":" << w.preview.json() << ",\"hw_gap_ms\":" << w.hwGap.json()
+           << ",\"encode_ms\":" << w.encode.json() << ",\"send_ms\":" << w.send.json() << "}";
+        res.set_content(ss.str(),"application/json");
+    });
+
     // ── GET /api/artnet — Art-Net/DMX input status and the laser channel profile ─
     svr.Get("/api/artnet",[](const httplib::Request&,httplib::Response& res){
         res.set_content(artnet_status_json(),"application/json");
@@ -4680,15 +4754,18 @@ int main(int argc, char* argv[]) {
     // ── WebSocket /ws/points ───────────────────────────────────────────────────
     // ?v=2: binary frames (PreviewSnapshot::encode_binary; &z=1: deflated
     // when the browser can inflate them) with flow control - the browser
-    // answers every frame with the text message "a",
-    // and at most 2 frames are unanswered; on a slow link frames are skipped
-    // instead of queueing up, so the preview stays current. Without ?v=2:
+    // answers every frame with the text message "a". Unanswered: at most 6
+    // frames and 32 KiB (one frame is always allowed) - enough to ride out
+    // WLAN round-trip jitter without skipping, small enough that a slow link
+    // skips frames instead of queueing them up (the preview stays current;
+    // the browser's jitter buffer, playout.js, evens out arrival). Without ?v=2:
     // the documented JSON frames, newest frame only, no acknowledgements.
     svr.WebSocket("/ws/points",[](const httplib::Request& req,httplib::ws::WebSocket& ws){
         const bool binary = req.has_param("v") && req.get_param_value("v") == "2";
         const bool deflate = binary && req.has_param("z") && req.get_param_value("z") == "1";
-        constexpr int kMaxInFlight = 2;
-        int inFlight = 0;          // guarded by G_preview_mtx
+        constexpr std::size_t kMaxInFlight = 6, kMaxInFlightBytes = 32 * 1024;
+        std::deque<std::size_t> inFlight;   // sizes of unanswered frames, guarded by G_preview_mtx
+        std::size_t inFlightBytes = 0;      // guarded by G_preview_mtx
         bool done = false;         // guarded by G_preview_mtx
         ++G_preview_clients;
         std::thread sender([&]{
@@ -4699,22 +4776,35 @@ int main(int argc, char* argv[]) {
                     std::unique_lock<std::mutex> lk(G_preview_mtx);
                     G_preview_cv.wait(lk, [&]{
                         return done || !G_running ||
-                               (G_preview && G_preview_seq != sent && (!binary || inFlight < kMaxInFlight));
+                               (G_preview && G_preview_seq != sent &&
+                                (!binary || inFlight.empty() ||
+                                 (inFlight.size() < kMaxInFlight && inFlightBytes < kMaxInFlightBytes)));
                     });
                     if (done || !G_running) break;
                     snap = G_preview; sent = G_preview_seq;
-                    if (binary) ++inFlight;
                 }
                 bool ok;
-                if (binary) { const std::string& b = snap->binary(deflate); ok = ws.send(b.data(), b.size()); }
-                else ok = ws.send(snap->json());
+                const auto e0 = std::chrono::steady_clock::now();
+                const std::string& payload = binary ? snap->binary(deflate) : snap->json();
+                const double encMs = ms_since(e0);
+                if (binary) {
+                    std::lock_guard<std::mutex> lk(G_preview_mtx);
+                    inFlight.push_back(payload.size()); inFlightBytes += payload.size();
+                }
+                const auto s0 = std::chrono::steady_clock::now();
+                ok = binary ? ws.send(payload.data(), payload.size()) : ws.send(payload);
+                const double sendMs = ms_since(s0);
+                perf_add([&](PerfWindow& w) { w.encode.add(encMs); w.send.add(sendMs); });
                 if (!ok) { ws.close(); break; }
             }
         });
         std::string msg;
         while (ws.read(msg) != httplib::ws::ReadResult::Fail) {
             if (binary && msg == "a") {
-                { std::lock_guard<std::mutex> lk(G_preview_mtx); if (inFlight > 0) --inFlight; }
+                {
+                    std::lock_guard<std::mutex> lk(G_preview_mtx);
+                    if (!inFlight.empty()) { inFlightBytes -= inFlight.front(); inFlight.pop_front(); }
+                }
                 G_preview_cv.notify_all();
             }
         }
